@@ -328,26 +328,6 @@ export default function TransactionsPage() {
             </div>
           </div>
         )}
-                          <button
-                            onClick={() => {
-                              if (confirm('Delete this transaction?')) {
-                                deleteTransaction(tx.id);
-                              }
-                            }}
-                            title="Delete"
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
 
         {/* Pagination controls */}
         {totalPages > 1 && (
