@@ -97,11 +97,11 @@ export default function CalendarPage() {
       </div>
 
       {/* Main Calendar Grid */}
-      <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs">
+      <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs">
         {/* Days of week */}
-        <div className="grid grid-cols-7 gap-1 text-center text-xs font-bold text-slate-400 mb-2">
+        <div className="grid grid-cols-7 gap-1 text-center text-[11px] sm:text-xs font-bold text-slate-400 mb-2">
           {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => (
-            <div key={d} className="py-1">{d}</div>
+            <div key={d} className="py-0.5">{d}</div>
           ))}
         </div>
 
@@ -118,7 +118,7 @@ export default function CalendarPage() {
               <div
                 key={dateStr}
                 onClick={() => setSelectedDay(day)}
-                className={`min-h-[70px] sm:min-h-[85px] p-1.5 sm:p-2 rounded-xl border transition-all cursor-pointer flex flex-col justify-between ${
+                className={`min-h-[52px] sm:min-h-[85px] p-1 sm:p-2 rounded-xl border transition-all cursor-pointer flex flex-col justify-between ${
                   isSelected
                     ? 'border-emerald-500 bg-emerald-50/50 dark:bg-emerald-950/40 shadow-xs'
                     : isCurrentMonth
@@ -128,9 +128,9 @@ export default function CalendarPage() {
               >
                 <div className="flex items-center justify-between">
                   <span
-                    className={`text-xs font-bold ${
+                    className={`text-[11px] sm:text-xs font-bold ${
                       isToday
-                        ? 'w-5 h-5 rounded-full bg-emerald-600 text-white flex items-center justify-center text-[10px]'
+                        ? 'w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-emerald-600 text-white flex items-center justify-center text-[9px] sm:text-[10px]'
                         : isSelected
                         ? 'text-emerald-700 dark:text-emerald-300'
                         : 'text-slate-700 dark:text-slate-300'

@@ -233,7 +233,7 @@ export default function AchievementsPage() {
           <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
             {[
               { rank: 1, name: 'Priya K.', college: 'IIT Bombay', streak: 42, points: 680, isYou: false },
-              { rank: 2, name: 'Arjun Sharma', college: 'IIT Delhi', streak: 5, points: totalPoints || 260, isYou: true },
+              { rank: 2, name: 'Sonu', college: 'IIT Delhi', streak: 5, points: totalPoints || 260, isYou: true },
               { rank: 3, name: 'Rohan V.', college: 'BITS Pilani', streak: 19, points: 420, isYou: false },
               { rank: 4, name: 'Ananya S.', college: 'DU - SRCC', streak: 14, points: 310, isYou: false },
               { rank: 5, name: 'Karthik N.', college: 'NIT Trichy', streak: 9, points: 290, isYou: false },

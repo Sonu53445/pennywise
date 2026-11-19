@@ -21,7 +21,7 @@ export default function OnboardingPage() {
   const [step, setStep] = useState(1);
 
   // Form State
-  const [fullName, setFullName] = useState('Arjun Sharma');
+  const [fullName, setFullName] = useState('Sonu');
   const [college, setCollege] = useState('Indian Institute of Technology (IIT) Delhi');
   const [course, setCourse] = useState('B.Tech / B.E. (Computer Science / IT)');
   const [yearOfStudy, setYearOfStudy] = useState('2nd Year');
@@ -122,7 +122,7 @@ export default function OnboardingPage() {
                     required
                     value={fullName}
                     onChange={e => setFullName(e.target.value)}
-                    placeholder="e.g. Arjun Sharma"
+                    placeholder="e.g. Sonu"
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>

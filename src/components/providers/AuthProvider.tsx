@@ -42,8 +42,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // Default demo student
         const defaultUser = {
           id: 'student-demo-user',
-          email: 'arjun.sharma@college.edu',
-          user_metadata: { full_name: 'Arjun Sharma' },
+          email: 'sonu@college.edu',
+          user_metadata: { full_name: 'Sonu' },
         } as unknown as User;
         setUser(defaultUser);
         localStorage.setItem('pw_auth_user', JSON.stringify(defaultUser));

@@ -154,18 +154,18 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-150">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-150">
       <div 
         className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
         onClick={e => e.stopPropagation()}
       >
         {/* Modal Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800">
+        <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-100 dark:border-slate-800">
           <div className="flex items-center gap-2">
             <span className="w-8 h-8 rounded-xl bg-emerald-100 dark:bg-emerald-950/80 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold text-sm">
               ₹
             </span>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+            <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
               Record Money In / Out
             </h2>
           </div>
@@ -178,7 +178,7 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
         </div>
 
         {/* Tab Switchers: Expense vs Income & Mode */}
-        <div className="px-6 pt-4 pb-2 space-y-3">
+        <div className="px-4 sm:px-6 pt-3 sm:pt-4 pb-2 space-y-2.5 sm:space-y-3">
           {/* Expense / Income Pill */}
           <div className="grid grid-cols-2 p-1 bg-slate-100 dark:bg-slate-800 rounded-2xl">
             <button
@@ -246,7 +246,7 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
         </div>
 
         {/* Modal Body */}
-        <div className="px-6 py-3 overflow-y-auto flex-1 custom-scrollbar">
+        <div className="px-4 sm:px-6 py-3 overflow-y-auto flex-1 custom-scrollbar">
           {errorMsg && (
             <div className="mb-4 p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />

@@ -11,7 +11,8 @@ import {
   RefreshCw,
   Search,
   CheckCircle2,
-  AlertTriangle
+  AlertTriangle,
+  Menu
 } from 'lucide-react';
 import { useData } from '../providers/DataProvider';
 import { useTheme } from '../providers/ThemeProvider';
@@ -21,11 +22,13 @@ import Link from 'next/link';
 export function Header({ 
   title = 'Overview', 
   subtitle = 'Welcome back to your financial cockpit',
-  onOpenQuickAdd 
+  onOpenQuickAdd,
+  onOpenMobileMenu
 }: { 
   title?: string;
   subtitle?: string;
   onOpenQuickAdd?: () => void;
+  onOpenMobileMenu?: () => void;
 }) {
   const { profile, isOnline, pendingSyncCount, refreshData } = useData();
   const { theme, setTheme, resolvedTheme } = useTheme();
@@ -39,20 +42,30 @@ export function Header({
   };
 
   const getInitials = (name?: string) => {
-    if (!name) return 'PS';
+    if (!name) return 'S';
     return name.split(' ').map(n => n[0]).slice(0, 2).join('').toUpperCase();
   };
 
   return (
-    <header className="sticky top-0 z-20 h-16 border-b border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between">
-      {/* Title & Subtitle */}
-      <div>
-        <h1 className="text-lg font-bold text-slate-900 dark:text-white tracking-tight leading-none">
-          {title}
-        </h1>
-        <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-          {subtitle}
-        </p>
+    <header className="sticky top-0 z-20 h-16 border-b border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md px-3 sm:px-6 flex items-center justify-between">
+      {/* Left: Mobile Hamburger + Title */}
+      <div className="flex items-center gap-2.5 min-w-0">
+        <button
+          onClick={onOpenMobileMenu}
+          title="Open Menu"
+          className="md:hidden p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
+        >
+          <Menu className="w-5 h-5" />
+        </button>
+
+        <div className="min-w-0">
+          <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight leading-none truncate">
+            {title}
+          </h1>
+          <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+            {subtitle}
+          </p>
+        </div>
       </div>
 
       {/* Right Controls */}

@@ -181,73 +181,153 @@ export default function TransactionsPage() {
             <p className="text-slate-400 mt-1">Try resetting your filters or add a new transaction.</p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 text-slate-500 font-semibold">
-                  <th className="py-3 px-4">Date</th>
-                  <th className="py-3 px-4">Merchant / Note</th>
-                  <th className="py-3 px-4">Category</th>
-                  <th className="py-3 px-4">Method</th>
-                  <th className="py-3 px-4 text-right">Amount</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
-                {paginatedTransactions.map((tx) => {
-                  const isIncome = tx.type === 'income';
-                  return (
-                    <tr 
-                      key={tx.id} 
-                      className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition-colors"
-                    >
-                      <td className="py-3.5 px-4 font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                        {formatFriendlyDate(tx.date)}
-                      </td>
-                      <td className="py-3.5 px-4 min-w-[180px]">
-                        <div className="font-bold text-slate-900 dark:text-white">
+          <div>
+            {/* Mobile Cards View (< 768px) */}
+            <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+              {paginatedTransactions.map((tx) => {
+                const isIncome = tx.type === 'income';
+                return (
+                  <div key={tx.id} className="p-3.5 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 text-white font-bold text-xs"
+                        style={{ backgroundColor: tx.category_color || '#10b981' }}
+                      >
+                        {tx.category_name.slice(0, 1)}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-bold text-xs text-slate-900 dark:text-white truncate">
                           {tx.merchant || tx.category_name}
                         </div>
-                        {tx.description && (
-                          <div className="text-[11px] text-slate-400 truncate max-w-xs">
-                            {tx.description}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <span 
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold"
-                          style={{
-                            backgroundColor: `${tx.category_color}18`,
-                            color: tx.category_color || '#10b981',
-                          }}
+                        <div className="flex items-center gap-1.5 text-[10px] text-slate-400 mt-0.5">
+                          <span>{formatFriendlyDate(tx.date)}</span>
+                          <span>•</span>
+                          <span className="capitalize">{tx.payment_method}</span>
+                          <span>•</span>
+                          <span className="truncate max-w-[90px]">{tx.category_name}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0 flex flex-col items-end gap-1">
+                      <span className={`text-xs font-bold ${isIncome ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-900 dark:text-white'}`}>
+                        {isIncome ? '+' : '-'}{formatINR(tx.amount)}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          onClick={() => handleOpenEdit(tx)}
+                          title="Edit"
+                          className="p-1 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
                         >
-                          <span
-                            className="w-1.5 h-1.5 rounded-full"
-                            style={{ backgroundColor: tx.category_color || '#10b981' }}
-                          />
-                          <span>{tx.category_name}</span>
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-medium text-[11px]">
-                          {tx.payment_method}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-bold whitespace-nowrap">
-                        <span className={isIncome ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100'}>
-                          {isIncome ? '+' : '-'}{formatINR(tx.amount)}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        <div className="flex items-center justify-end gap-1">
-                          <button
-                            onClick={() => handleOpenEdit(tx)}
-                            title="Edit"
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => {
+                            if (confirm('Delete this transaction?')) {
+                              deleteTransaction(tx.id);
+                            }
+                          }}
+                          title="Delete"
+                          className="p-1 rounded text-slate-400 hover:text-rose-500"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop Table View (>= 768px) */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 text-slate-500 font-semibold">
+                    <th className="py-3 px-4">Date</th>
+                    <th className="py-3 px-4">Merchant / Note</th>
+                    <th className="py-3 px-4">Category</th>
+                    <th className="py-3 px-4">Method</th>
+                    <th className="py-3 px-4 text-right">Amount</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+                  {paginatedTransactions.map((tx) => {
+                    const isIncome = tx.type === 'income';
+                    return (
+                      <tr 
+                        key={tx.id} 
+                        className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition-colors"
+                      >
+                        <td className="py-3.5 px-4 font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                          {formatFriendlyDate(tx.date)}
+                        </td>
+                        <td className="py-3.5 px-4 min-w-[180px]">
+                          <div className="font-bold text-slate-900 dark:text-white">
+                            {tx.merchant || tx.category_name}
+                          </div>
+                          {tx.description && (
+                            <div className="text-[11px] text-slate-400 truncate max-w-xs">
+                              {tx.description}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <span 
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold"
+                            style={{
+                              backgroundColor: `${tx.category_color}18`,
+                              color: tx.category_color || '#10b981',
+                            }}
                           >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
+                            <span
+                              className="w-1.5 h-1.5 rounded-full"
+                              style={{ backgroundColor: tx.category_color || '#10b981' }}
+                            />
+                            <span>{tx.category_name}</span>
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-medium text-[11px]">
+                            {tx.payment_method}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-bold whitespace-nowrap">
+                          <span className={isIncome ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100'}>
+                            {isIncome ? '+' : '-'}{formatINR(tx.amount)}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                          <div className="flex items-center justify-end gap-1">
+                            <button
+                              onClick={() => handleOpenEdit(tx)}
+                              title="Edit"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => {
+                                if (confirm('Delete this transaction?')) {
+                                  deleteTransaction(tx.id);
+                                }
+                              }}
+                              title="Delete"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
                           <button
                             onClick={() => {
                               if (confirm('Delete this transaction?')) {

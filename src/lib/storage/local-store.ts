@@ -31,8 +31,8 @@ const STORAGE_KEYS = {
 
 const DEFAULT_PROFILE: Profile = {
   id: 'student-demo-user',
-  email: 'arjun.sharma@college.edu',
-  full_name: 'Arjun Sharma',
+  email: 'sonu@college.edu',
+  full_name: 'Sonu',
   college: 'Indian Institute of Technology (IIT) Delhi',
   course: 'B.Tech (Computer Science)',
   year_of_study: '2nd Year',
@@ -83,7 +83,13 @@ function safeSet<T>(key: string, value: T): void {
 
 export const LocalStore = {
   getProfile(): Profile {
-    return safeGet<Profile>(STORAGE_KEYS.PROFILE, DEFAULT_PROFILE);
+    const prof = safeGet<Profile>(STORAGE_KEYS.PROFILE, DEFAULT_PROFILE);
+    if (!prof.full_name || prof.full_name === 'Arjun Sharma') {
+      prof.full_name = 'Sonu';
+      prof.email = 'sonu@college.edu';
+      safeSet(STORAGE_KEYS.PROFILE, prof);
+    }
+    return prof;
   },
 
   updateProfile(updates: Partial<Profile>): Profile {
