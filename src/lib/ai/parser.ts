@@ -1,4 +1,4 @@
-import { PaymentMethod, TransactionType } from '../types/models';
+import type { PaymentMethod, TransactionType } from '../types/models';
 import { getTodayDateString } from '../utils/dates';
 import { subDays, format } from 'date-fns';
 

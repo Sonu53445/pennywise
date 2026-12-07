@@ -21,6 +21,7 @@ import { formatINR } from '@/lib/utils/currency';
 import { formatFriendlyDate } from '@/lib/utils/dates';
 import { exportTransactionsToCSV } from '@/lib/utils/export-csv';
 import { Transaction, PaymentMethod } from '@/lib/types/models';
+import { CsvImportModal } from '@/components/transactions/CsvImportModal';
 
 export default function TransactionsPage() {
   const { transactions, categories, deleteTransaction, updateTransaction } = useData();
@@ -33,7 +34,8 @@ export default function TransactionsPage() {
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 10;
 
-  // Edit Modal State
+  // Edit & Import Modal State
+  const [isCsvModalOpen, setIsCsvModalOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [editAmount, setEditAmount] = useState<string>('');
   const [editMerchant, setEditMerchant] = useState<string>('');
@@ -98,13 +100,23 @@ export default function TransactionsPage() {
           </p>
         </div>
 
-        <button
-          onClick={() => exportTransactionsToCSV(filtered)}
-          className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold flex items-center gap-1.5 shadow-xs transition-colors self-start sm:self-auto cursor-pointer"
-        >
-          <Download className="w-4 h-4 text-emerald-600" />
-          <span>Export CSV</span>
-        </button>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          <button
+            onClick={() => setIsCsvModalOpen(true)}
+            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+          >
+            <Sparkles className="w-4 h-4" />
+            <span>Import CSV (AI)</span>
+          </button>
+
+          <button
+            onClick={() => exportTransactionsToCSV(filtered)}
+            className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+          >
+            <Download className="w-4 h-4 text-emerald-600" />
+            <span>Export CSV</span>
+          </button>
+        </div>
       </div>
 
       {/* Filter and Search Bar */}
@@ -439,6 +451,7 @@ export default function TransactionsPage() {
           </div>
         </div>
       )}
+      <CsvImportModal isOpen={isCsvModalOpen} onClose={() => setIsCsvModalOpen(false)} />
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { DashboardSummary, Profile, Transaction } from '../types/models';
+import type { DashboardSummary, Profile, Transaction } from '../types/models';
 import { formatINR } from '../utils/currency';
 
 export interface AssistantResponse {
@@ -17,7 +17,7 @@ export function generateGroundTruthFinancialAdvice(
   question: string,
   summary: DashboardSummary,
   profile: Profile | null,
-  transactions: Transaction[]
+  _transactions: Transaction[] = []
 ): AssistantResponse {
   const q = question.toLowerCase();
 

@@ -3,10 +3,10 @@
 import React from 'react';
 import Link from 'next/link';
 import { Target, Receipt, Repeat, TrendingUp, TrendingDown, Sparkles, ArrowRight, Bot, Lightbulb } from 'lucide-react';
-import { DashboardSummary, SavingsGoal } from '@/lib/types/models';
+import { DashboardSummary, SavingsGoal, Transaction } from '@/lib/types/models';
+import { SpendingForecast } from '@/lib/types/automation';
 import { formatINR } from '@/lib/utils/currency';
 import { getCurrentMonthString } from '@/lib/utils/dates';
-import { Transaction } from '@/lib/types/models';
 
 /**
  * Full-height right Performance panel inspired by the reference UI, styled strictly
@@ -16,10 +16,12 @@ export function PerformancePanel({
   summary,
   savingsGoals,
   transactions,
+  forecast,
 }: {
   summary: DashboardSummary;
   savingsGoals: SavingsGoal[];
   transactions: Transaction[];
+  forecast?: SpendingForecast;
 }) {
   const currentMonth = getCurrentMonthString();
   const monthTxCount = transactions.filter((t) => t.date.startsWith(currentMonth)).length;
@@ -86,13 +88,16 @@ export function PerformancePanel({
   return (
     <aside className="rounded-[26px] bg-emerald-50/85 dark:bg-slate-800/45 border border-emerald-200/70 dark:border-slate-800 p-5 flex flex-col gap-5 h-full">
       {/* Top Heading */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <h2 className="text-xl font-extrabold text-slate-900 dark:text-white tracking-tight">
           Performance
         </h2>
-        <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-white/90 dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 border border-emerald-200/70 dark:border-slate-700">
-          This Month
-        </span>
+        <Link
+          href="/automation"
+          className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-white/90 dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 border border-emerald-200/70 dark:border-slate-700 hover:border-emerald-400 transition-colors"
+        >
+          Autopilot →
+        </Link>
       </div>
 
       {/* 4-Circle Savings Goals Medallion Strip (mirrors "New clients" 4-avatar strip) */}
@@ -244,11 +249,18 @@ export function PerformancePanel({
           )}
         </p>
 
-        <div className="mt-2.5 p-2 rounded-xl bg-white/5 border border-white/10 flex items-center gap-2 text-[11px] text-indigo-200 relative z-10">
-          <Lightbulb className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-          <span className="truncate">
-            Safe cap: <strong className="text-white">{formatINR(summary.dailyAllowance)}/day</strong>
+        <div className="mt-2.5 p-2 rounded-xl bg-white/5 border border-white/10 flex items-center justify-between gap-2 text-[11px] text-indigo-200 relative z-10">
+          <span className="flex items-center gap-1.5 truncate">
+            <Lightbulb className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            <span className="truncate">
+              Safe cap: <strong className="text-white">{formatINR(summary.dailyAllowance)}/day</strong>
+            </span>
           </span>
+          {forecast && (
+            <span className="text-[10px] font-semibold text-indigo-300 shrink-0">
+              Est. {formatINR(forecast.estimatedMonthEndSpend)}
+            </span>
+          )}
         </div>
 
         <Link

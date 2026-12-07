@@ -12,7 +12,7 @@ import { HeaderActions } from '@/components/layout/HeaderActions';
 import { formatHeaderDate } from '@/lib/utils/dates';
 
 export default function OverviewPage() {
-  const { summary, transactions, savingsGoals, profile } = useData();
+  const { summary, transactions, savingsGoals, profile, forecast } = useData();
   const firstName = profile.full_name?.split(' ')[0] || 'Sonu';
 
   return (
@@ -51,6 +51,7 @@ export default function OverviewPage() {
             summary={summary}
             savingsGoals={savingsGoals}
             transactions={transactions}
+            forecast={forecast}
           />
         </div>
       </div>

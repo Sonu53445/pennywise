@@ -1,4 +1,4 @@
-import { Category, Achievement, Challenge } from '../types/models';
+import type { Category, Achievement, Challenge } from '../types/models';
 
 export const DEFAULT_EXPENSE_CATEGORIES: Omit<Category, 'id'>[] = [
   { name: 'Food & Canteen', type: 'expense', icon: 'Utensils', color: '#f97316', is_default: true, is_custom: false },

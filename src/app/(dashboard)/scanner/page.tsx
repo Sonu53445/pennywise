@@ -1,43 +1,52 @@
 'use client';
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useMemo } from 'react';
 import { useData } from '@/components/providers/DataProvider';
-import { 
-  Scan, 
-  UploadCloud, 
-  FileText, 
-  CheckCircle2, 
-  AlertCircle, 
-  Loader2, 
-  Edit3, 
-  Check, 
-  Trash2,
-  Calendar,
-  CreditCard,
-  Building2,
-  Tag
+import {
+  Scan,
+  UploadCloud,
+  CheckCircle2,
+  AlertCircle,
+  AlertTriangle,
+  Loader2,
+  Check,
+  Sparkles,
+  Info,
 } from 'lucide-react';
 import { formatINR } from '@/lib/utils/currency';
 import { PaymentMethod } from '@/lib/types/models';
 import { getTodayDateString } from '@/lib/utils/dates';
+import { computeBudgetImpact, detectDuplicateTransaction } from '@/lib/automation/expense-pipeline';
 
 interface ExtractedData {
   merchant: string;
-  amount: number;
+  amount: number | null;
   date: string;
   category: string;
+  payment_method?: PaymentMethod;
   confidence: number;
   items?: string[];
   summary?: string;
 }
 
 export default function ReceiptScannerPage() {
-  const { addTransaction, categories } = useData();
+  const {
+    addTransaction,
+    categories,
+    transactions,
+    budget,
+    categoryBudgets,
+    recordAiUsage,
+    recordAuditLog,
+    profile,
+  } = useData();
 
   const [file, setFile] = useState<File | null>(null);
   const [filePreview, setFilePreview] = useState<string | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [extractedData, setExtractedData] = useState<ExtractedData | null>(null);
+  const [scanNotice, setScanNotice] = useState('');
+  const [scanProvider, setScanProvider] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [isSuccess, setIsSuccess] = useState(false);
 
@@ -50,14 +59,45 @@ export default function ReceiptScannerPage() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const duplicateCheck = useMemo(() => {
+    const amt = parseFloat(editAmount);
+    if (isNaN(amt) || amt <= 0) return { isDuplicate: false, confidence: 0 };
+    return detectDuplicateTransaction(
+      {
+        amount: amt,
+        date: editDate,
+        type: 'expense',
+        merchant: editMerchant.trim() || undefined,
+        category_name: editCategory,
+      },
+      transactions
+    );
+  }, [editAmount, editDate, editMerchant, editCategory, transactions]);
+
+  const budgetImpact = useMemo(() => {
+    const amt = parseFloat(editAmount);
+    if (isNaN(amt) || amt <= 0) return undefined;
+    return computeBudgetImpact(
+      {
+        amount: amt,
+        type: 'expense',
+        category_name: editCategory,
+        date: editDate,
+      },
+      transactions,
+      budget,
+      categoryBudgets
+    );
+  }, [editAmount, editCategory, editDate, transactions, budget, categoryBudgets]);
+
   const handleFileSelect = (selectedFile: File) => {
     setErrorMsg('');
+    setScanNotice('');
     setIsSuccess(false);
 
-    // Validate type
     const valid = ['image/jpeg', 'image/png', 'image/jpg', 'application/pdf', 'image/webp'];
     if (!valid.includes(selectedFile.type)) {
-      setErrorMsg('Invalid format. Please upload JPG, PNG, or PDF.');
+      setErrorMsg('Invalid format. Please upload JPG, PNG, WEBP, or PDF.');
       return;
     }
 
@@ -73,18 +113,21 @@ export default function ReceiptScannerPage() {
       setFilePreview(null);
     }
 
-    // Auto trigger scanning
-    scanReceiptFile(selectedFile);
+    void scanReceiptFile(selectedFile);
   };
 
   const scanReceiptFile = async (receiptFile: File) => {
     setIsScanning(true);
     setErrorMsg('');
+    setScanNotice('');
     setExtractedData(null);
 
     try {
       const formData = new FormData();
       formData.append('file', receiptFile);
+      formData.append('transactions', JSON.stringify(transactions.slice(0, 40)));
+      if (budget) formData.append('budget', JSON.stringify(budget));
+      formData.append('categoryBudgets', JSON.stringify(categoryBudgets));
 
       const res = await fetch('/api/ai/scan-receipt', {
         method: 'POST',
@@ -96,15 +139,27 @@ export default function ReceiptScannerPage() {
       }
 
       const json = await res.json();
+      if (json.usage) recordAiUsage(json.usage);
+
+      setScanProvider(json.provider || '');
+      if (json.message) setScanNotice(json.message);
+
       if (json.data) {
         setExtractedData(json.data);
-        setEditMerchant(json.data.merchant || 'Campus Store');
-        setEditAmount(json.data.amount?.toString() || '0');
+        setEditMerchant(json.data.merchant || '');
+        setEditAmount(
+          json.data.amount !== null && json.data.amount !== undefined
+            ? String(json.data.amount)
+            : ''
+        );
         setEditDate(json.data.date || getTodayDateString());
         setEditCategory(json.data.category || 'Food & Canteen');
+        if (json.data.payment_method) {
+          setEditPaymentMethod(json.data.payment_method);
+        }
       }
     } catch {
-      setErrorMsg('Failed to process receipt image. Please enter details manually.');
+      setErrorMsg('Unable to reach receipt OCR endpoint. Enter receipt details manually below.');
     } finally {
       setIsScanning(false);
     }
@@ -114,15 +169,15 @@ export default function ReceiptScannerPage() {
     e.preventDefault();
     const amt = parseFloat(editAmount);
     if (isNaN(amt) || amt <= 0) {
-      setErrorMsg('Please specify a valid amount.');
+      setErrorMsg('Please specify a valid amount greater than ₹0.');
       return;
     }
 
-    const matchedCat = categories.find(c => c.name === editCategory) || categories[0];
+    const matchedCat = categories.find((c) => c.name === editCategory) || categories[0];
 
     try {
       await addTransaction({
-        user_id: 'student-demo-user',
+        user_id: profile.id || 'student-demo-user',
         type: 'expense',
         amount: amt,
         category_name: matchedCat.name,
@@ -135,10 +190,27 @@ export default function ReceiptScannerPage() {
         receipt_url: filePreview || undefined,
       });
 
+      recordAuditLog({
+        user_id: profile.id || 'student-demo-user',
+        actor: 'user_approved',
+        action: 'receipt_expense_confirmed',
+        resource_type: 'receipt',
+        details: {
+          fileName: file?.name || 'receipt',
+          amount: amt,
+          category: matchedCat.name,
+          provider: scanProvider || 'manual',
+        },
+        authorized: true,
+      });
+
       setIsSuccess(true);
       setFile(null);
       setFilePreview(null);
       setExtractedData(null);
+      setEditMerchant('');
+      setEditAmount('');
+      setScanNotice('');
     } catch {
       setErrorMsg('Failed to record receipt transaction.');
     }
@@ -146,14 +218,13 @@ export default function ReceiptScannerPage() {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
       <div>
         <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
           <Scan className="w-5 h-5 text-emerald-600" />
           <span>AI Receipt & Bill Scanner</span>
         </h2>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Upload canteen tokens, bookstore receipts, mess bills, or UPI recharge screenshots
+          Upload canteen tokens, bookstore receipts, mess bills, or UPI screenshots with duplicate & budget checks
         </p>
       </div>
 
@@ -161,7 +232,7 @@ export default function ReceiptScannerPage() {
         <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs flex items-center justify-between">
           <div className="flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            <span>Receipt verified and successfully recorded to your expenses!</span>
+            <span>Receipt verified and recorded to your expenses!</span>
           </div>
           <button
             onClick={() => setIsSuccess(false)}
@@ -179,15 +250,22 @@ export default function ReceiptScannerPage() {
         </div>
       )}
 
+      {scanNotice && (
+        <div className="p-3.5 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-indigo-800 dark:text-indigo-200 text-xs flex items-start gap-2">
+          <Info className="w-4 h-4 shrink-0 mt-0.5 text-indigo-600 dark:text-indigo-400" />
+          <span>{scanNotice}</span>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Upload Dropzone */}
         <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border-2 border-dashed border-slate-200 dark:border-slate-800 flex flex-col items-center justify-center text-center space-y-4">
           <input
             type="file"
             ref={fileInputRef}
-            accept="image/png,image/jpeg,image/jpg,application/pdf"
+            accept="image/png,image/jpeg,image/jpg,image/webp,application/pdf"
             className="hidden"
-            onChange={e => {
+            onChange={(e) => {
               if (e.target.files && e.target.files[0]) {
                 handleFileSelect(e.target.files[0]);
               }
@@ -210,7 +288,7 @@ export default function ReceiptScannerPage() {
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="text-xs text-emerald-600 hover:underline font-semibold"
+                className="text-xs text-emerald-600 hover:underline font-semibold cursor-pointer"
               >
                 Upload different file
               </button>
@@ -222,10 +300,10 @@ export default function ReceiptScannerPage() {
               </div>
               <div>
                 <h3 className="font-bold text-sm text-slate-800 dark:text-slate-200">
-                  Drag and drop your receipt or bill
+                  {file ? `Attached: ${file.name}` : 'Upload your receipt or bill'}
                 </h3>
                 <p className="text-xs text-slate-400 mt-1">
-                  Supports PNG, JPG, JPEG, and PDF (Max 8MB)
+                  Supports PNG, JPG, JPEG, WEBP, and PDF (Max 8MB)
                 </p>
               </div>
               <button
@@ -233,7 +311,7 @@ export default function ReceiptScannerPage() {
                 onClick={() => fileInputRef.current?.click()}
                 className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs cursor-pointer"
               >
-                Select File
+                {file ? 'Change File' : 'Select File'}
               </button>
             </div>
           )}
@@ -241,7 +319,7 @@ export default function ReceiptScannerPage() {
           {isScanning && (
             <div className="p-3 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 text-xs flex items-center gap-2">
               <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
-              <span>Scanning receipt with AI vision and extracting figures...</span>
+              <span>Running AI vision extraction & duplicate check...</span>
             </div>
           )}
         </div>
@@ -249,13 +327,41 @@ export default function ReceiptScannerPage() {
         {/* Extracted Details & Confirmation Form */}
         <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4">
           <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
-            <h3 className="font-bold text-sm text-slate-900 dark:text-white">
-              Extracted Information
-            </h3>
+            <div>
+              <h3 className="font-bold text-sm text-slate-900 dark:text-white">
+                Extracted Information
+              </h3>
+              {extractedData && extractedData.confidence > 0 && (
+                <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">
+                  AI Confidence: {Math.round(extractedData.confidence * 100)}% ({scanProvider})
+                </p>
+              )}
+            </div>
             <span className="text-[10px] font-semibold text-slate-400">
-              Review & edit before saving
+              Review & confirm before saving
             </span>
           </div>
+
+          {duplicateCheck.isDuplicate && (
+            <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+              <span>
+                <strong>Possible Duplicate Receipt:</strong> {duplicateCheck.reason}
+              </span>
+            </div>
+          )}
+
+          {budgetImpact && budgetImpact.monthlyBudget > 0 && (
+            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700 text-xs flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                <Sparkles className="w-3.5 h-3.5 text-emerald-500" />
+                <span>Budget Impact:</span>
+              </span>
+              <span className="font-bold text-slate-900 dark:text-white">
+                {budgetImpact.utilizationBefore}% → {budgetImpact.utilizationAfter}% ({formatINR(budgetImpact.remainingAfter)} left)
+              </span>
+            </div>
+          )}
 
           <form onSubmit={handleSaveTransaction} className="space-y-3.5 text-xs">
             <div>
@@ -266,8 +372,8 @@ export default function ReceiptScannerPage() {
                 type="text"
                 required
                 value={editMerchant}
-                onChange={e => setEditMerchant(e.target.value)}
-                placeholder="Store or Canteen name"
+                onChange={(e) => setEditMerchant(e.target.value)}
+                placeholder="Store, Mess, or Canteen name"
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
             </div>
@@ -275,14 +381,15 @@ export default function ReceiptScannerPage() {
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">
-                  Extracted Total (₹) *
+                  Total Amount (₹) *
                 </label>
                 <input
                   type="number"
                   step="any"
                   required
                   value={editAmount}
-                  onChange={e => setEditAmount(e.target.value)}
+                  onChange={(e) => setEditAmount(e.target.value)}
+                  placeholder="Enter exact receipt total"
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
@@ -295,7 +402,7 @@ export default function ReceiptScannerPage() {
                   type="date"
                   required
                   value={editDate}
-                  onChange={e => setEditDate(e.target.value)}
+                  onChange={(e) => setEditDate(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
@@ -308,12 +415,16 @@ export default function ReceiptScannerPage() {
                 </label>
                 <select
                   value={editCategory}
-                  onChange={e => setEditCategory(e.target.value)}
+                  onChange={(e) => setEditCategory(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
                 >
-                  {categories.filter(c => c.type === 'expense').map(c => (
-                    <option key={c.id} value={c.name}>{c.name}</option>
-                  ))}
+                  {categories
+                    .filter((c) => c.type === 'expense')
+                    .map((c) => (
+                      <option key={c.id} value={c.name}>
+                        {c.name}
+                      </option>
+                    ))}
                 </select>
               </div>
 
@@ -323,7 +434,7 @@ export default function ReceiptScannerPage() {
                 </label>
                 <select
                   value={editPaymentMethod}
-                  onChange={e => setEditPaymentMethod(e.target.value as PaymentMethod)}
+                  onChange={(e) => setEditPaymentMethod(e.target.value as PaymentMethod)}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
                 >
                   <option value="UPI">UPI (GPay / PhonePe / Paytm)</option>
@@ -342,7 +453,11 @@ export default function ReceiptScannerPage() {
                 className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white font-bold text-xs shadow-md shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.99]"
               >
                 <Check className="w-4 h-4" />
-                <span>Confirm & Record Expense</span>
+                <span>
+                  {duplicateCheck.isDuplicate
+                    ? 'Confirm Duplicate & Save Receipt'
+                    : 'Confirm & Record Expense'}
+                </span>
               </button>
             </div>
           </form>

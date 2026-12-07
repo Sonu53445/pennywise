@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "next build --webpack",
     "start": "next start",
-    "test": "node --test tests/financial-engine.test.js",
+    "test": "node --test tests/financial-engine.test.js && node --import ./tests/register-alias.mjs --test tests/automation-engine.test.ts",
     "lint": "eslint"
   },
   "dependencies": {

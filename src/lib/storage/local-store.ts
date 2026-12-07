@@ -8,8 +8,18 @@ import {
   Category, 
   Profile, 
   Notification, 
-  UserPreferences 
+  UserPreferences,
+  AiChatMessage
 } from '../types/models';
+import {
+  AutomationRule,
+  AutomationRun,
+  PendingAiAction,
+  AiAuditLogEntry,
+  AiUsageLogEntry,
+  GeneratedReport,
+} from '../types/automation';
+import { buildDefaultAutomationRules } from '../automation/engine';
 import { DEFAULT_EXPENSE_CATEGORIES, DEFAULT_INCOME_CATEGORIES, DEFAULT_ACHIEVEMENTS, DEFAULT_CHALLENGES } from '../constants/defaults';
 import { getTodayDateString, getCurrentMonthString } from '../utils/dates';
 import { toCents, fromCents } from '../utils/currency';
@@ -27,6 +37,13 @@ const STORAGE_KEYS = {
   PREFERENCES: 'pw_student_preferences',
   USER_ACHIEVEMENTS: 'pw_student_user_achievements',
   USER_CHALLENGES: 'pw_student_user_challenges',
+  AUTOMATION_RULES: 'pw_student_automation_rules',
+  AUTOMATION_RUNS: 'pw_student_automation_runs',
+  PENDING_ACTIONS: 'pw_student_pending_actions',
+  AUDIT_LOGS: 'pw_student_audit_logs',
+  AI_USAGE_LOGS: 'pw_student_ai_usage_logs',
+  GENERATED_REPORTS: 'pw_student_generated_reports',
+  AI_CHAT_HISTORY: 'pw_student_ai_chat_history',
 };
 
 const DEFAULT_PROFILE: Profile = {
@@ -59,6 +76,13 @@ const DEFAULT_PREFERENCES: UserPreferences = {
   daily_spending_reminder: true,
   weekly_summary: true,
   monthly_summary: true,
+  unusual_spend_alerts: true,
+  recurring_reminders_enabled: true,
+  savings_milestone_alerts: true,
+  alert_thresholds: [50, 75, 90, 100],
+  weekly_report_day: 0,
+  ai_autopilot_enabled: true,
+  preferred_ai_provider: 'auto',
 };
 
 function safeGet<T>(key: string, fallback: T): T {
@@ -284,12 +308,16 @@ export const LocalStore = {
     return defaultBudget;
   },
 
-  saveBudget(monthStr: string, totalBudget: number): Budget {
+  saveBudget(monthStr: string, totalBudget: number, flags?: Partial<Pick<Budget, 'alert_50_sent' | 'alert_75_sent' | 'alert_90_sent' | 'alert_100_sent'>>): Budget {
     const list = safeGet<Budget[]>(STORAGE_KEYS.BUDGETS, []);
     const index = list.findIndex(b => b.month === monthStr);
     if (index >= 0) {
-      list[index].total_budget = totalBudget;
-      list[index].updated_at = new Date().toISOString();
+      list[index] = {
+        ...list[index],
+        total_budget: totalBudget,
+        ...flags,
+        updated_at: new Date().toISOString(),
+      };
       safeSet(STORAGE_KEYS.BUDGETS, list);
       return list[index];
     }
@@ -298,10 +326,10 @@ export const LocalStore = {
       user_id: 'student-demo-user',
       month: monthStr,
       total_budget: totalBudget,
-      alert_50_sent: false,
-      alert_75_sent: false,
-      alert_90_sent: false,
-      alert_100_sent: false,
+      alert_50_sent: flags?.alert_50_sent ?? false,
+      alert_75_sent: flags?.alert_75_sent ?? false,
+      alert_90_sent: flags?.alert_90_sent ?? false,
+      alert_100_sent: flags?.alert_100_sent ?? false,
       created_at: new Date().toISOString(),
     };
     list.push(newBudget);
@@ -546,18 +574,25 @@ export const LocalStore = {
 
   addNotification(notif: Omit<Notification, 'id' | 'created_at'>): Notification {
     const list = this.getNotifications();
+    if (notif.dedupe_key) {
+      const existing = list.find(n => n.dedupe_key === notif.dedupe_key);
+      if (existing) return existing;
+    }
     const newNotif: Notification = {
       ...notif,
-      id: `notif-${Date.now()}`,
+      id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       created_at: new Date().toISOString(),
     };
     list.unshift(newNotif);
-    safeSet(STORAGE_KEYS.NOTIFICATIONS, list);
+    safeSet(STORAGE_KEYS.NOTIFICATIONS, list.slice(0, 80));
     return newNotif;
   },
 
   evaluateBudgetAlerts(tx: Transaction): void {
     if (tx.type !== 'expense') return;
+    const prefs = this.getPreferences();
+    if (!prefs.budget_alerts_enabled) return;
+
     const currentMonth = getCurrentMonthString();
     const budget = this.getBudget(currentMonth);
     if (!budget || budget.total_budget <= 0) return;
@@ -565,47 +600,52 @@ export const LocalStore = {
     const allTx = this.getTransactions().filter(t => t.date.startsWith(currentMonth) && t.type === 'expense');
     const totalSpent = allTx.reduce((sum, t) => sum + t.amount, 0);
     const pct = Math.round((totalSpent / budget.total_budget) * 100);
+    const thresholds = prefs.alert_thresholds || [50, 75, 90, 100];
 
-    if (pct >= 100 && !budget.alert_100_sent) {
-      budget.alert_100_sent = true;
+    if (pct >= 100 && thresholds.includes(100) && !budget.alert_100_sent) {
       this.addNotification({
         user_id: 'student-demo-user',
-        title: '⚠️ 100% Budget Exceeded!',
+        title: '100% Budget Exceeded!',
         message: `You have spent ₹${totalSpent.toLocaleString('en-IN')}, exceeding your monthly budget limit of ₹${budget.total_budget.toLocaleString('en-IN')}.`,
         type: 'budget_warning',
         is_read: false,
+        dedupe_key: `bgt-100-${currentMonth}`,
+        link: '/budgets',
       });
-      this.saveBudget(currentMonth, budget.total_budget);
-    } else if (pct >= 90 && !budget.alert_90_sent) {
-      budget.alert_90_sent = true;
+      this.saveBudget(currentMonth, budget.total_budget, { alert_100_sent: true });
+    } else if (pct >= 90 && thresholds.includes(90) && !budget.alert_90_sent) {
       this.addNotification({
         user_id: 'student-demo-user',
-        title: '🚨 90% Budget Alert',
-        message: `You have utilized 90% of your monthly budget. Only ₹${(budget.total_budget - totalSpent).toLocaleString('en-IN')} remaining.`,
+        title: '90% Budget Alert',
+        message: `You have utilized 90% of your monthly budget. Only ₹${Math.max(0, budget.total_budget - totalSpent).toLocaleString('en-IN')} remaining.`,
         type: 'budget_warning',
         is_read: false,
+        dedupe_key: `bgt-90-${currentMonth}`,
+        link: '/budgets',
       });
-      this.saveBudget(currentMonth, budget.total_budget);
-    } else if (pct >= 75 && !budget.alert_75_sent) {
-      budget.alert_75_sent = true;
+      this.saveBudget(currentMonth, budget.total_budget, { alert_90_sent: true });
+    } else if (pct >= 75 && thresholds.includes(75) && !budget.alert_75_sent) {
       this.addNotification({
         user_id: 'student-demo-user',
-        title: '⚡ 75% Budget Utilized',
+        title: '75% Budget Utilized',
         message: `You've spent ₹${totalSpent.toLocaleString('en-IN')} out of your ₹${budget.total_budget.toLocaleString('en-IN')} budget.`,
         type: 'budget_warning',
         is_read: false,
+        dedupe_key: `bgt-75-${currentMonth}`,
+        link: '/budgets',
       });
-      this.saveBudget(currentMonth, budget.total_budget);
-    } else if (pct >= 50 && !budget.alert_50_sent) {
-      budget.alert_50_sent = true;
+      this.saveBudget(currentMonth, budget.total_budget, { alert_75_sent: true });
+    } else if (pct >= 50 && thresholds.includes(50) && !budget.alert_50_sent) {
       this.addNotification({
         user_id: 'student-demo-user',
-        title: '📊 Halfway Point Reached',
+        title: 'Halfway Point Reached (50%)',
         message: `You have reached 50% of your monthly spending budget.`,
         type: 'budget_warning',
         is_read: false,
+        dedupe_key: `bgt-50-${currentMonth}`,
+        link: '/budgets',
       });
-      this.saveBudget(currentMonth, budget.total_budget);
+      this.saveBudget(currentMonth, budget.total_budget, { alert_50_sent: true });
     }
   },
 
@@ -650,6 +690,71 @@ export const LocalStore = {
     const updated = { ...current, ...updates };
     safeSet(STORAGE_KEYS.PREFERENCES, updated);
     return updated;
+  },
+
+  getAutomationRules(): AutomationRule[] {
+    return safeGet<AutomationRule[]>(
+      STORAGE_KEYS.AUTOMATION_RULES,
+      buildDefaultAutomationRules('student-demo-user')
+    );
+  },
+
+  saveAutomationRules(rules: AutomationRule[]): void {
+    safeSet(STORAGE_KEYS.AUTOMATION_RULES, rules);
+  },
+
+  getAutomationRuns(): AutomationRun[] {
+    return safeGet<AutomationRun[]>(STORAGE_KEYS.AUTOMATION_RUNS, []);
+  },
+
+  saveAutomationRun(run: AutomationRun): AutomationRun[] {
+    const runs = this.getAutomationRuns();
+    const next = [run, ...runs].slice(0, 40);
+    safeSet(STORAGE_KEYS.AUTOMATION_RUNS, next);
+    return next;
+  },
+
+  getPendingActions(): PendingAiAction[] {
+    return safeGet<PendingAiAction[]>(STORAGE_KEYS.PENDING_ACTIONS, []);
+  },
+
+  savePendingActions(actions: PendingAiAction[]): void {
+    safeSet(STORAGE_KEYS.PENDING_ACTIONS, actions.slice(0, 50));
+  },
+
+  getAuditLogs(): AiAuditLogEntry[] {
+    return safeGet<AiAuditLogEntry[]>(STORAGE_KEYS.AUDIT_LOGS, []);
+  },
+
+  appendAuditLogs(entries: AiAuditLogEntry[]): void {
+    if (entries.length === 0) return;
+    const current = this.getAuditLogs();
+    safeSet(STORAGE_KEYS.AUDIT_LOGS, [...entries, ...current].slice(0, 100));
+  },
+
+  getAiUsageLogs(): AiUsageLogEntry[] {
+    return safeGet<AiUsageLogEntry[]>(STORAGE_KEYS.AI_USAGE_LOGS, []);
+  },
+
+  appendAiUsageLog(entry: AiUsageLogEntry): void {
+    const current = this.getAiUsageLogs();
+    safeSet(STORAGE_KEYS.AI_USAGE_LOGS, [entry, ...current].slice(0, 100));
+  },
+
+  getGeneratedReports(): GeneratedReport[] {
+    return safeGet<GeneratedReport[]>(STORAGE_KEYS.GENERATED_REPORTS, []);
+  },
+
+  saveGeneratedReports(reports: GeneratedReport[]): void {
+    safeSet(STORAGE_KEYS.GENERATED_REPORTS, reports.slice(0, 40));
+  },
+
+  getChatHistory(): AiChatMessage[] {
+    return safeGet<AiChatMessage[]>(STORAGE_KEYS.AI_CHAT_HISTORY, []);
+  },
+
+  saveChatHistory(messages: AiChatMessage[]): void {
+    safeSet(STORAGE_KEYS.AI_CHAT_HISTORY, messages.slice(-60));
   },
 
   clearAllData(): void {

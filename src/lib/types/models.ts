@@ -160,7 +160,7 @@ export interface Receipt {
   created_at: string;
 }
 
-export type NotificationType = 'budget_warning' | 'reminder' | 'recurring' | 'achievement' | 'system';
+export type NotificationType = 'budget_warning' | 'reminder' | 'recurring' | 'achievement' | 'system' | 'anomaly' | 'summary';
 
 export interface Notification {
   id: string;
@@ -170,6 +170,7 @@ export interface Notification {
   type: NotificationType;
   is_read: boolean;
   link?: string | null;
+  dedupe_key?: string;
   created_at: string;
 }
 
@@ -219,6 +220,13 @@ export interface UserPreferences {
   daily_spending_reminder: boolean;
   weekly_summary: boolean;
   monthly_summary: boolean;
+  unusual_spend_alerts?: boolean;
+  recurring_reminders_enabled?: boolean;
+  savings_milestone_alerts?: boolean;
+  alert_thresholds?: number[];
+  weekly_report_day?: number;
+  ai_autopilot_enabled?: boolean;
+  preferred_ai_provider?: 'auto' | 'gemini' | 'claude' | 'openai' | 'deterministic';
 }
 
 export interface DashboardSummary {

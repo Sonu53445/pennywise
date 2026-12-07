@@ -1,26 +1,41 @@
 'use client';
 
-import React, { useState } from 'react';
-import { 
-  X, 
-  Sparkles, 
-  Zap, 
-  Check, 
-  AlertCircle, 
-  Calendar, 
-  CreditCard, 
-  Store, 
-  Tag, 
+import React, { useState, useMemo } from 'react';
+import {
+  X,
+  Sparkles,
+  Zap,
+  Check,
+  AlertCircle,
+  AlertTriangle,
+  Calendar,
+  CreditCard,
+  Store,
   FileText,
-  Loader2 
+  Loader2,
+  ShieldAlert,
 } from 'lucide-react';
 import { useData } from '../providers/DataProvider';
 import { PaymentMethod, TransactionType } from '@/lib/types/models';
+import { ExpensePipelineResult } from '@/lib/types/automation';
 import { getTodayDateString } from '@/lib/utils/dates';
 import { parseTransactionFromText } from '@/lib/ai/parser';
+import {
+  computeBudgetImpact,
+  detectDuplicateTransaction,
+  runExpensePipeline,
+} from '@/lib/automation/expense-pipeline';
+import { formatINR } from '@/lib/utils/currency';
 
 export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
-  const { categories, addTransaction } = useData();
+  const {
+    categories,
+    transactions,
+    budget,
+    categoryBudgets,
+    addTransaction,
+    recordAiUsage,
+  } = useData();
 
   // Mode: 'quick' | 'manual' | 'ai'
   const [mode, setMode] = useState<'quick' | 'manual' | 'ai'>('quick');
@@ -37,50 +52,112 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
   // AI Prompt State
   const [aiPrompt, setAiPrompt] = useState<string>('');
   const [isAiParsing, setIsAiParsing] = useState<boolean>(false);
-  const [aiExtractedReview, setAiExtractedReview] = useState<{
-    amount: number;
-    type: TransactionType;
-    category_name: string;
-    category_icon: string;
-    category_color: string;
-    payment_method: PaymentMethod;
-    date: string;
-    merchant?: string;
-    description: string;
-  } | null>(null);
+  const [aiExtractedReview, setAiExtractedReview] = useState<ExpensePipelineResult | null>(null);
 
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
+  const currentCategories = categories.filter((c) => c.type === type);
+
+  // Live duplicate & budget impact check for Quick / Manual modes
+  const liveInsights = useMemo(() => {
+    const parsedAmt = parseFloat(amount);
+    if (isNaN(parsedAmt) || parsedAmt <= 0) return null;
+    const selectedCat = categories.find((c) => c.id === categoryId) || currentCategories[0];
+    if (!selectedCat) return null;
+
+    const duplicate = detectDuplicateTransaction(
+      {
+        amount: parsedAmt,
+        date,
+        type,
+        merchant: merchant.trim() || undefined,
+        category_name: selectedCat.name,
+      },
+      transactions
+    );
+
+    const impact = computeBudgetImpact(
+      {
+        amount: parsedAmt,
+        type,
+        category_name: selectedCat.name,
+        date,
+      },
+      transactions,
+      budget,
+      categoryBudgets
+    );
+
+    return { duplicate, impact };
+  }, [amount, categoryId, date, type, merchant, transactions, budget, categoryBudgets, categories, currentCategories]);
+
   if (!isOpen) return null;
 
-  // Filter categories by selected type (expense or income)
-  const currentCategories = categories.filter(c => c.type === type);
-
-  // Handle AI Natural Language Extraction
+  // Handle AI Natural Language Extraction via API + Local Pipeline Fallback
   const handleAiParse = async () => {
     if (!aiPrompt.trim()) return;
     setIsAiParsing(true);
     setErrorMsg('');
 
     try {
-      // Direct fast parsing with local/client parser
+      const res = await fetch('/api/ai/parse-transaction', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: aiPrompt,
+          transactions: transactions.slice(0, 50),
+          budget,
+          categoryBudgets,
+          categories,
+        }),
+      });
+
+      if (res.ok) {
+        const json = await res.json();
+        if (json.usage) recordAiUsage(json.usage);
+        if (json.transaction) {
+          setAiExtractedReview(json.transaction as ExpensePipelineResult);
+          setIsAiParsing(false);
+          return;
+        }
+      }
+
+      // Offline / API fallback cleanly using local pipeline
       const parsed = parseTransactionFromText(aiPrompt);
       if (!parsed) {
         setErrorMsg('Could not detect amount. Try e.g.: "Spent ₹150 on canteen lunch today"');
         setIsAiParsing(false);
         return;
       }
-      setAiExtractedReview(parsed);
+
+      const pipeline = runExpensePipeline(parsed, {
+        existingTransactions: transactions,
+        budget,
+        categoryBudgets,
+        categories,
+      });
+      setAiExtractedReview(pipeline);
     } catch {
-      setErrorMsg('Failed to interpret natural language text. Please check format.');
+      const parsed = parseTransactionFromText(aiPrompt);
+      if (!parsed) {
+        setErrorMsg('Could not detect amount. Try e.g.: "Spent ₹150 on canteen lunch today"');
+      } else {
+        const pipeline = runExpensePipeline(parsed, {
+          existingTransactions: transactions,
+          budget,
+          categoryBudgets,
+          categories,
+        });
+        setAiExtractedReview(pipeline);
+      }
     } finally {
       setIsAiParsing(false);
     }
   };
 
   const handleConfirmAiTransaction = async () => {
-    if (!aiExtractedReview) return;
+    if (!aiExtractedReview || aiExtractedReview.amount <= 0) return;
     setIsSubmitting(true);
     try {
       await addTransaction({
@@ -113,7 +190,7 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
       return;
     }
 
-    const selectedCat = categories.find(c => c.id === categoryId) || currentCategories[0];
+    const selectedCat = categories.find((c) => c.id === categoryId) || currentCategories[0];
     if (!selectedCat) {
       setErrorMsg('Please select a category');
       return;
@@ -121,6 +198,19 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
 
     setIsSubmitting(true);
     try {
+      const enriched = runExpensePipeline(
+        {
+          type,
+          amount: parsedAmount,
+          category_name: selectedCat.name,
+          date,
+          payment_method: paymentMethod,
+          merchant: merchant.trim() || undefined,
+          description: description.trim() || undefined,
+        },
+        { existingTransactions: transactions, budget, categoryBudgets, categories }
+      );
+
       await addTransaction({
         user_id: 'student-demo-user',
         type,
@@ -131,8 +221,8 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
         category_color: selectedCat.color,
         payment_method: paymentMethod,
         date,
-        merchant: merchant.trim() || undefined,
-        description: description.trim() || undefined,
+        merchant: enriched.merchant,
+        description: enriched.description,
       });
 
       resetAndClose();
@@ -155,9 +245,9 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-150">
-      <div 
+      <div
         className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
-        onClick={e => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
         <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-100 dark:border-slate-800">
@@ -171,7 +261,7 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
           </div>
           <button
             onClick={resetAndClose}
-            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -179,11 +269,13 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
 
         {/* Tab Switchers: Expense vs Income & Mode */}
         <div className="px-4 sm:px-6 pt-3 sm:pt-4 pb-2 space-y-2.5 sm:space-y-3">
-          {/* Expense / Income Pill */}
           <div className="grid grid-cols-2 p-1 bg-slate-100 dark:bg-slate-800 rounded-2xl">
             <button
               type="button"
-              onClick={() => { setType('expense'); setAiExtractedReview(null); }}
+              onClick={() => {
+                setType('expense');
+                setAiExtractedReview(null);
+              }}
               className={`py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                 type === 'expense'
                   ? 'bg-rose-500 text-white shadow-xs'
@@ -194,7 +286,10 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
             </button>
             <button
               type="button"
-              onClick={() => { setType('income'); setAiExtractedReview(null); }}
+              onClick={() => {
+                setType('income');
+                setAiExtractedReview(null);
+              }}
               className={`py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                 type === 'income'
                   ? 'bg-emerald-600 text-white shadow-xs'
@@ -205,7 +300,6 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
             </button>
           </div>
 
-          {/* Mode Tabs: Quick, Manual, AI Prompt */}
           <div className="flex border-b border-slate-200 dark:border-slate-800 text-xs">
             <button
               onClick={() => setMode('quick')}
@@ -254,7 +348,6 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
             </div>
           )}
 
-          {/* AI NATURAL LANGUAGE ENTRY MODE */}
           {mode === 'ai' ? (
             <div className="space-y-4">
               <div>
@@ -263,19 +356,18 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
                 </label>
                 <textarea
                   value={aiPrompt}
-                  onChange={e => setAiPrompt(e.target.value)}
+                  onChange={(e) => setAiPrompt(e.target.value)}
                   placeholder="e.g. Spent ₹180 on canteen thali today, or Got ₹5000 pocket money from papa yesterday"
                   rows={3}
                   className="w-full px-3.5 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
 
-              {/* Sample AI chips */}
               <div className="flex flex-wrap gap-1.5 text-[11px]">
                 <span className="text-slate-400 self-center">Try:</span>
                 {[
                   '₹120 for metro card topup',
-                  '₹250 on campus book xerox',
+                  '₹250 on lunch today',
                   'Got ₹3500 freelancing stipend',
                 ].map((s) => (
                   <button
@@ -296,27 +388,35 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
                 className="w-full py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer shadow-xs"
               >
                 {isAiParsing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-                <span>Extract with AI</span>
+                <span>Extract with AI & Check Impact</span>
               </button>
 
-              {/* AI Confirmation / Review Card */}
               {aiExtractedReview && (
                 <div className="mt-4 p-4 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 space-y-3 animate-in fade-in">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-indigo-900 dark:text-indigo-200 flex items-center gap-1.5">
                       <Check className="w-4 h-4 text-emerald-600" />
-                      Extracted Transaction Details
+                      Extracted Details ({Math.round(aiExtractedReview.confidence * 100)}% conf.)
                     </span>
                     <span className="text-[11px] px-2 py-0.5 rounded-full bg-indigo-200 dark:bg-indigo-900 text-indigo-800 dark:text-indigo-300 font-semibold uppercase">
                       {aiExtractedReview.type}
                     </span>
                   </div>
 
+                  {aiExtractedReview.duplicateCheck.isDuplicate && (
+                    <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[11px] flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Possible Duplicate:</strong> {aiExtractedReview.duplicateCheck.reason}
+                      </span>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-2 gap-2 text-xs">
                     <div className="bg-white dark:bg-slate-800 p-2.5 rounded-xl border border-indigo-100 dark:border-slate-700">
                       <span className="text-slate-400 text-[10px] block">Amount</span>
                       <span className="font-bold text-base text-slate-900 dark:text-white">
-                        ₹{aiExtractedReview.amount}
+                        {formatINR(aiExtractedReview.amount)}
                       </span>
                     </div>
 
@@ -341,6 +441,19 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
                       </span>
                     </div>
                   </div>
+
+                  {aiExtractedReview.budgetImpact && aiExtractedReview.budgetImpact.monthlyBudget > 0 && (
+                    <div className="p-2.5 rounded-xl bg-white/90 dark:bg-slate-800/80 border border-indigo-100 dark:border-slate-700 text-[11px] flex items-center justify-between">
+                      <span className="text-slate-600 dark:text-slate-300">
+                        Monthly Budget Impact:
+                      </span>
+                      <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                        {aiExtractedReview.budgetImpact.utilizationBefore}% →{' '}
+                        {aiExtractedReview.budgetImpact.utilizationAfter}% (
+                        {formatINR(aiExtractedReview.budgetImpact.remainingAfter)} left)
+                      </span>
+                    </div>
+                  )}
 
                   <p className="text-[11px] text-slate-500 italic">
                     &quot;{aiExtractedReview.description}&quot;
@@ -368,9 +481,7 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
               )}
             </div>
           ) : (
-            /* QUICK & DETAILED MODES */
             <form onSubmit={handleSubmit} className="space-y-4">
-              {/* Amount input */}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Amount (₹) *
@@ -385,20 +496,19 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
                     required
                     autoFocus
                     value={amount}
-                    onChange={e => setAmount(e.target.value)}
+                    onChange={(e) => setAmount(e.target.value)}
                     placeholder="0.00"
                     className="w-full pl-10 pr-4 py-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xl font-bold text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
               </div>
 
-              {/* Category Grid Selection */}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
                   Select Category *
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-44 overflow-y-auto p-1 custom-scrollbar">
-                  {currentCategories.map(cat => {
+                  {currentCategories.map((cat) => {
                     const isSelected = categoryId === cat.id;
                     return (
                       <button
@@ -422,11 +532,9 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
                 </div>
               </div>
 
-              {/* Extended Manual Fields */}
               {mode === 'manual' && (
                 <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
                   <div className="grid grid-cols-2 gap-3">
-                    {/* Date */}
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1">
                         <Calendar className="w-3.5 h-3.5 text-slate-400" />
@@ -435,12 +543,11 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
                       <input
                         type="date"
                         value={date}
-                        onChange={e => setDate(e.target.value)}
+                        onChange={(e) => setDate(e.target.value)}
                         className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       />
                     </div>
 
-                    {/* Payment Method */}
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1">
                         <CreditCard className="w-3.5 h-3.5 text-slate-400" />
@@ -448,7 +555,7 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
                       </label>
                       <select
                         value={paymentMethod}
-                        onChange={e => setPaymentMethod(e.target.value as PaymentMethod)}
+                        onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
                         className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
                       >
                         <option value="UPI">UPI (GPay / PhonePe / Paytm)</option>
@@ -461,7 +568,6 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
                     </div>
                   </div>
 
-                  {/* Merchant / Payee */}
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1">
                       <Store className="w-3.5 h-3.5 text-slate-400" />
@@ -470,13 +576,12 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
                     <input
                       type="text"
                       value={merchant}
-                      onChange={e => setMerchant(e.target.value)}
+                      onChange={(e) => setMerchant(e.target.value)}
                       placeholder="e.g. Campus Canteen, Metro Counter, Amazon"
                       className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                   </div>
 
-                  {/* Description / Note */}
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                       Description / Note (Optional)
@@ -484,7 +589,7 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
                     <input
                       type="text"
                       value={description}
-                      onChange={e => setDescription(e.target.value)}
+                      onChange={(e) => setDescription(e.target.value)}
                       placeholder="e.g. Lunch with batchmates after physics lab"
                       className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
@@ -492,7 +597,35 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
                 </div>
               )}
 
-              {/* Submit Button */}
+              {/* Live Duplicate & Budget Impact Preview */}
+              {liveInsights && (
+                <div className="space-y-2">
+                  {liveInsights.duplicate.isDuplicate && (
+                    <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[11px] flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Duplicate Warning:</strong> {liveInsights.duplicate.reason}
+                      </span>
+                    </div>
+                  )}
+                  {liveInsights.impact && liveInsights.impact.monthlyBudget > 0 && (
+                    <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 text-[11px] flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                        {liveInsights.impact.crossesThreshold && liveInsights.impact.crossesThreshold >= 90 ? (
+                          <ShieldAlert className="w-3.5 h-3.5 text-rose-500" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5 text-emerald-500" />
+                        )}
+                        <span>Budget Impact:</span>
+                      </span>
+                      <span className="font-bold text-slate-900 dark:text-white">
+                        {liveInsights.impact.utilizationBefore}% → {liveInsights.impact.utilizationAfter}% ({formatINR(liveInsights.impact.remainingAfter)} left)
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="pt-2">
                 <button
                   type="submit"
@@ -500,7 +633,11 @@ export function QuickAddModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
                   className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-sm shadow-md shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.99]"
                 >
                   {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-                  <span>Save {type === 'expense' ? 'Expense' : 'Income'}</span>
+                  <span>
+                    {liveInsights?.duplicate.isDuplicate
+                      ? `Confirm Duplicate & Save`
+                      : `Save ${type === 'expense' ? 'Expense' : 'Income'}`}
+                  </span>
                 </button>
               </div>
             </form>

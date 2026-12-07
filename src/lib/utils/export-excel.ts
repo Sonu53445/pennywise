@@ -64,5 +64,20 @@ export function exportFinancialsToExcel(
   const savingsSheet = XLSX.utils.json_to_sheet(savingsData);
   XLSX.utils.book_append_sheet(wb, savingsSheet, 'Savings Goals');
 
+  // Sheet 5: Recurring Commitments
+  const recurringData = (summary.upcomingRecurring || []).map(r => ({
+    Title: r.title,
+    Type: r.type.toUpperCase(),
+    'Amount (₹)': r.amount,
+    Frequency: r.frequency,
+    'Next Due Date': r.next_due_date,
+    'Payment Method': r.payment_method,
+    Status: r.status.toUpperCase(),
+  }));
+  const recurringSheet = XLSX.utils.json_to_sheet(
+    recurringData.length > 0 ? recurringData : [{ Status: 'No active recurring items' }]
+  );
+  XLSX.utils.book_append_sheet(wb, recurringSheet, 'Recurring Payments');
+
   XLSX.writeFile(wb, filename);
 }

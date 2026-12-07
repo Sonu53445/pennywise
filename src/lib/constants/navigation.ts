@@ -10,6 +10,7 @@ import {
   Trophy,
   Settings,
   Scan,
+  Cpu,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -29,6 +30,7 @@ export const DASHBOARD_NAV_ITEMS: NavItem[] = [
   { name: 'Recurring', href: '/recurring', icon: Repeat },
   { name: 'Reports', href: '/reports', icon: FileBarChart2 },
   { name: 'AI Assistant', href: '/ai-assistant', icon: Bot, badge: 'Smart' },
+  { name: 'AI Automation', href: '/automation', icon: Cpu, badge: 'Auto' },
   { name: 'Receipt Scanner', href: '/scanner', icon: Scan },
   { name: 'Achievements', href: '/achievements', icon: Trophy },
   { name: 'Settings', href: '/settings', icon: Settings },
@@ -62,6 +64,10 @@ export const ROUTE_TITLES: Record<string, { title: string; subtitle: string }> =
   '/ai-assistant': {
     title: 'Penny AI Assistant',
     subtitle: 'Data-grounded student finance coach',
+  },
+  '/automation': {
+    title: 'AI Automation & Forecasts',
+    subtitle: 'Autopilot, rules, predictions & audit trail',
   },
   '/scanner': {
     title: 'AI Receipt Scanner',
