@@ -32,6 +32,20 @@ export function formatFullDate(dateStr: string): string {
   }
 }
 
+export function formatHeaderDate(referenceDate = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: 'numeric',
+    month: 'long',
+    weekday: 'long',
+  }).formatToParts(referenceDate);
+
+  const day = parts.find((p) => p.type === 'day')?.value || '';
+  const month = parts.find((p) => p.type === 'month')?.value || '';
+  const weekday = parts.find((p) => p.type === 'weekday')?.value || '';
+  return `${day} ${month}, ${weekday}`;
+}
+
 export function getDaysRemainingInMonth(referenceDate = new Date()): number {
   const end = endOfMonth(referenceDate);
   const diff = differenceInCalendarDays(end, referenceDate);

@@ -33,6 +33,9 @@ interface DataContextType {
   isOnline: boolean;
   pendingSyncCount: number;
   isLoading: boolean;
+  isQuickAddOpen: boolean;
+  openQuickAdd: () => void;
+  closeQuickAdd: () => void;
   
   // Actions
   addTransaction: (tx: Omit<Transaction, 'id' | 'created_at'>) => Promise<Transaction>;
@@ -70,6 +73,10 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const [isOnline, setIsOnline] = useState<boolean>(true);
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [isQuickAddOpen, setIsQuickAddOpen] = useState<boolean>(false);
+
+  const openQuickAdd = useCallback(() => setIsQuickAddOpen(true), []);
+  const closeQuickAdd = useCallback(() => setIsQuickAddOpen(false), []);
 
   const refreshData = useCallback(() => {
     const prof = LocalStore.getProfile();
@@ -232,6 +239,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         isOnline,
         pendingSyncCount,
         isLoading,
+        isQuickAddOpen,
+        openQuickAdd,
+        closeQuickAdd,
         addTransaction,
         updateTransaction,
         deleteTransaction,

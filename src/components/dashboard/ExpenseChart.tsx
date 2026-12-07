@@ -12,20 +12,22 @@ import {
 } from 'recharts';
 import { Transaction } from '@/lib/types/models';
 import { formatCompactINR, formatINR } from '@/lib/utils/currency';
+import { format } from 'date-fns';
 import { getCurrentMonthString } from '@/lib/utils/dates';
 
 export function ExpenseChart({ transactions }: { transactions: Transaction[] }) {
   const chartData = useMemo(() => {
     const currentMonth = getCurrentMonthString();
+    const monthLabel = format(new Date(), 'MMM');
     const monthTx = transactions.filter(t => t.date.startsWith(currentMonth));
 
     // Aggregate daily expenses & income
     const dailyMap: Record<string, { day: string; expense: number; income: number }> = {};
     
-    // Default last 14 days or current month days
-    for (let i = 1; i <= 28; i++) {
+    // Default current month days
+    for (let i = 1; i <= 31; i++) {
       const dayStr = i < 10 ? `0${i}` : `${i}`;
-      dailyMap[dayStr] = { day: `${dayStr} Nov`, expense: 0, income: 0 };
+      dailyMap[dayStr] = { day: `${dayStr} ${monthLabel}`, expense: 0, income: 0 };
     }
 
     monthTx.forEach(t => {
@@ -43,7 +45,7 @@ export function ExpenseChart({ transactions }: { transactions: Transaction[] }) 
   }, [transactions]);
 
   return (
-    <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col h-80">
+    <div className="p-5 rounded-[24px] bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col h-80">
       <div className="flex items-center justify-between mb-4">
         <div>
           <h3 className="font-bold text-sm text-slate-900 dark:text-white">

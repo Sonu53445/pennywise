@@ -15,7 +15,7 @@ export function CategoryPieChart({ summary }: { summary: DashboardSummary }) {
   const chartData = data.length > 0 ? data : fallbackData;
 
   return (
-    <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col h-80">
+    <div className="p-5 rounded-[24px] bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col h-80">
       <div className="mb-2">
         <h3 className="font-bold text-sm text-slate-900 dark:text-white">
           Where Money Goes
