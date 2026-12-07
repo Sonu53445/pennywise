@@ -19,6 +19,7 @@ import {
   AiUsageLogEntry,
   GeneratedReport,
 } from '../types/automation';
+import type { EmailDeliveryLog, OcrScanLog } from '../types/integrations';
 import { buildDefaultAutomationRules } from '../automation/engine';
 import { DEFAULT_EXPENSE_CATEGORIES, DEFAULT_INCOME_CATEGORIES, DEFAULT_ACHIEVEMENTS, DEFAULT_CHALLENGES } from '../constants/defaults';
 import { getTodayDateString, getCurrentMonthString } from '../utils/dates';
@@ -44,6 +45,8 @@ const STORAGE_KEYS = {
   AI_USAGE_LOGS: 'pw_student_ai_usage_logs',
   GENERATED_REPORTS: 'pw_student_generated_reports',
   AI_CHAT_HISTORY: 'pw_student_ai_chat_history',
+  EMAIL_LOGS: 'pw_student_email_logs',
+  OCR_SCAN_LOGS: 'pw_student_ocr_scan_logs',
 };
 
 const DEFAULT_PROFILE: Profile = {
@@ -755,6 +758,28 @@ export const LocalStore = {
 
   saveChatHistory(messages: AiChatMessage[]): void {
     safeSet(STORAGE_KEYS.AI_CHAT_HISTORY, messages.slice(-60));
+  },
+
+  getEmailLogs(): EmailDeliveryLog[] {
+    return safeGet<EmailDeliveryLog[]>(STORAGE_KEYS.EMAIL_LOGS, []);
+  },
+
+  appendEmailLog(entry: EmailDeliveryLog): EmailDeliveryLog[] {
+    const current = this.getEmailLogs();
+    const next = [entry, ...current].slice(0, 100);
+    safeSet(STORAGE_KEYS.EMAIL_LOGS, next);
+    return next;
+  },
+
+  getOcrScanLogs(): OcrScanLog[] {
+    return safeGet<OcrScanLog[]>(STORAGE_KEYS.OCR_SCAN_LOGS, []);
+  },
+
+  appendOcrScanLog(entry: OcrScanLog): OcrScanLog[] {
+    const current = this.getOcrScanLogs();
+    const next = [entry, ...current].slice(0, 100);
+    safeSet(STORAGE_KEYS.OCR_SCAN_LOGS, next);
+    return next;
   },
 
   clearAllData(): void {

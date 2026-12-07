@@ -34,6 +34,7 @@ import {
   SpendingAnomaly,
   SpendingForecast,
 } from '@/lib/types/automation';
+import type { EmailCategory, EmailDeliveryLog, OcrScanLog } from '@/lib/types/integrations';
 import { LocalStore } from '@/lib/storage/local-store';
 import { calculateDashboardSummary } from '@/lib/utils/calculations';
 import { getCurrentMonthString, getTodayDateString } from '@/lib/utils/dates';
@@ -61,6 +62,8 @@ interface DataContextType {
   auditLogs: AiAuditLogEntry[];
   usageLogs: AiUsageLogEntry[];
   generatedReports: GeneratedReport[];
+  emailLogs: EmailDeliveryLog[];
+  ocrScanLogs: OcrScanLog[];
   isOnline: boolean;
   pendingSyncCount: number;
   isLoading: boolean;
@@ -105,6 +108,16 @@ interface DataContextType {
   rejectPendingAction: (actionId: string) => void;
   recordAiUsage: (entry: AiUsageLogEntry) => void;
   recordAuditLog: (entry: Omit<AiAuditLogEntry, 'id' | 'created_at'>) => void;
+  recordEmailLog: (entry: EmailDeliveryLog) => void;
+  recordOcrScanLog: (entry: OcrScanLog) => void;
+  sendEmailNotification: (params: {
+    emailType: EmailCategory;
+    recipientEmail?: string;
+    recipientName?: string;
+    dedupeKey?: string;
+    bypassPreferenceCheck?: boolean;
+    data?: Record<string, unknown>;
+  }) => Promise<{ sent: boolean; status: string; log?: EmailDeliveryLog; error?: string; domainWarning?: string }>;
 }
 
 const DataContext = createContext<DataContextType | undefined>(undefined);
@@ -137,6 +150,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const [auditLogs, setAuditLogs] = useState<AiAuditLogEntry[]>(() => LocalStore.getAuditLogs());
   const [usageLogs, setUsageLogs] = useState<AiUsageLogEntry[]>(() => LocalStore.getAiUsageLogs());
   const [generatedReports, setGeneratedReports] = useState<GeneratedReport[]>(() => LocalStore.getGeneratedReports());
+  const [emailLogs, setEmailLogs] = useState<EmailDeliveryLog[]>(() => LocalStore.getEmailLogs());
+  const [ocrScanLogs, setOcrScanLogs] = useState<OcrScanLog[]>(() => LocalStore.getOcrScanLogs());
 
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
   const [isLoading] = useState<boolean>(false);
@@ -177,6 +192,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     setAuditLogs(LocalStore.getAuditLogs());
     setUsageLogs(LocalStore.getAiUsageLogs());
     setGeneratedReports(LocalStore.getGeneratedReports());
+    setEmailLogs(LocalStore.getEmailLogs());
+    setOcrScanLogs(LocalStore.getOcrScanLogs());
 
     getPendingSyncCount().then(setPendingSyncCount).catch(() => {});
   }, []);
@@ -261,6 +278,112 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         LocalStore.appendAuditLogs(result.auditLogsAdded);
         LocalStore.saveAutomationRun(result.run);
 
+        // Trigger deduplicated Resend smart alerts/reports in background when notifications are enabled
+        if (prof.email && currentPrefs.email_notifications) {
+          const existingEmailLogs = LocalStore.getEmailLogs();
+          const sentKeys = new Set(existingEmailLogs.map((l) => l.dedupe_key).filter(Boolean));
+          let emailDispatchCount = 0;
+
+          for (const notif of newNotifications) {
+            if (emailDispatchCount >= 2) break;
+            const dKey = notif.dedupe_key ? `email-${notif.dedupe_key}` : undefined;
+            if (dKey && sentKeys.has(dKey)) continue;
+
+            let emailType: EmailCategory | null = null;
+            if (notif.type === 'budget_warning' || notif.type === 'anomaly') {
+              emailType =
+                notif.title.toLowerCase().includes('exceeded') || notif.message.includes('100%')
+                  ? 'budget_exceeded'
+                  : 'budget_alert';
+            } else if (notif.type === 'recurring') {
+              emailType = 'recurring_reminder';
+            } else if (notif.type === 'achievement') {
+              emailType = 'savings_milestone';
+            }
+
+            if (!emailType) continue;
+            emailDispatchCount += 1;
+            if (dKey) sentKeys.add(dKey);
+
+            void fetch('/api/email/send', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                recipientEmail: prof.email,
+                recipientName: prof.full_name,
+                emailType,
+                dedupeKey: dKey,
+                preferences: currentPrefs,
+                existingLogs: existingEmailLogs.slice(0, 50),
+                data: {
+                  title: notif.title,
+                  message: notif.message,
+                },
+              }),
+            })
+              .then((res) => res.json())
+              .then((json) => {
+                if (json?.log) {
+                  LocalStore.appendEmailLog(json.log);
+                  setEmailLogs(LocalStore.getEmailLogs());
+                }
+              })
+              .catch(() => {});
+          }
+
+          const latestReport = newlyCreatedReports[0];
+          if (latestReport) {
+            const reportEmailType: EmailCategory =
+              latestReport.report_type === 'monthly_health'
+                ? 'monthly_report'
+                : latestReport.report_type === 'savings_progress'
+                ? 'savings_progress'
+                : latestReport.report_type === 'budget_performance'
+                ? 'budget_performance'
+                : 'weekly_report';
+            const reportKey = `email-report-${latestReport.id}`;
+            if (!sentKeys.has(reportKey)) {
+              const reportSummary = calculateDashboardSummary(
+                currentTxs,
+                updatedBudget || bgt,
+                currentGoals,
+                updatedRecurring,
+                currentMonth
+              );
+              void fetch('/api/email/send', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  recipientEmail: prof.email,
+                  recipientName: prof.full_name,
+                  emailType: reportEmailType,
+                  dedupeKey: reportKey,
+                  preferences: currentPrefs,
+                  existingLogs: existingEmailLogs.slice(0, 50),
+                  data: {
+                    periodLabel: latestReport.period_key,
+                    totalIncome: latestReport.summary.totalIncome,
+                    totalExpenses: latestReport.summary.totalExpenses,
+                    remainingBudget: reportSummary.remainingBudget,
+                    budgetUtilization: latestReport.summary.budgetUtilization,
+                    currentSavings: reportSummary.currentSavings,
+                    topCategory: latestReport.summary.topCategory || 'Food & Canteen',
+                    highlights: latestReport.summary.highlights.slice(0, 3),
+                  },
+                }),
+              })
+                .then((res) => res.json())
+                .then((json) => {
+                  if (json?.log) {
+                    LocalStore.appendEmailLog(json.log);
+                    setEmailLogs(LocalStore.getEmailLogs());
+                  }
+                })
+                .catch(() => {});
+            }
+          }
+        }
+
         refreshData();
       }
 
@@ -341,6 +464,66 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     LocalStore.appendAiUsageLog(entry);
     setUsageLogs(LocalStore.getAiUsageLogs());
   }, []);
+
+  const recordEmailLog = useCallback((entry: EmailDeliveryLog) => {
+    LocalStore.appendEmailLog(entry);
+    setEmailLogs(LocalStore.getEmailLogs());
+  }, []);
+
+  const recordOcrScanLog = useCallback((entry: OcrScanLog) => {
+    LocalStore.appendOcrScanLog(entry);
+    setOcrScanLogs(LocalStore.getOcrScanLogs());
+  }, []);
+
+  const sendEmailNotification = useCallback(
+    async (params: {
+      emailType: EmailCategory;
+      recipientEmail?: string;
+      recipientName?: string;
+      dedupeKey?: string;
+      bypassPreferenceCheck?: boolean;
+      data?: Record<string, unknown>;
+    }) => {
+      const targetEmail = params.recipientEmail || LocalStore.getProfile().email;
+      const targetName = params.recipientName || LocalStore.getProfile().full_name || 'Sonu';
+      if (!targetEmail) {
+        return { sent: false, status: 'failed', error: 'No recipient email configured in Profile.' };
+      }
+
+      try {
+        const res = await fetch('/api/email/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            recipientEmail: targetEmail,
+            recipientName: targetName,
+            emailType: params.emailType,
+            dedupeKey: params.dedupeKey,
+            bypassPreferenceCheck: params.bypassPreferenceCheck,
+            preferences: LocalStore.getPreferences(),
+            existingLogs: LocalStore.getEmailLogs().slice(0, 50),
+            data: params.data,
+          }),
+        });
+        const json = await res.json();
+        if (json?.log) {
+          LocalStore.appendEmailLog(json.log);
+          setEmailLogs(LocalStore.getEmailLogs());
+        }
+        return {
+          sent: Boolean(json?.sent),
+          status: String(json?.status || (res.ok ? 'sent' : 'failed')),
+          log: json?.log,
+          error: json?.log?.error_message || json?.error,
+          domainWarning: json?.domainWarning,
+        };
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : 'Email request failed';
+        return { sent: false, status: 'failed', error: message };
+      }
+    },
+    []
+  );
 
   const addTransaction = async (tx: Omit<Transaction, 'id' | 'created_at'>): Promise<Transaction> => {
     const created = LocalStore.addTransaction(tx);
@@ -679,6 +862,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         auditLogs,
         usageLogs,
         generatedReports,
+        emailLogs,
+        ocrScanLogs,
         isOnline,
         pendingSyncCount,
         isLoading,
@@ -713,6 +898,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         rejectPendingAction,
         recordAiUsage,
         recordAuditLog,
+        recordEmailLog,
+        recordOcrScanLog,
+        sendEmailNotification,
       }}
     >
       {children}

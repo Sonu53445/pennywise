@@ -98,6 +98,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } as unknown as User;
       setUser(demoUser);
       localStorage.setItem('pw_auth_user', JSON.stringify(demoUser));
+
+      // Dispatch welcome email cleanly in background without blocking signup
+      fetch('/api/email/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          recipientEmail: email,
+          recipientName: name,
+          emailType: 'welcome',
+          dedupeKey: `welcome-${email.toLowerCase()}`,
+        }),
+      }).catch(() => {});
+
       return { error: null };
     }
 
@@ -108,6 +121,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         data: { full_name: name },
       },
     });
+    if (!error) {
+      fetch('/api/email/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          recipientEmail: email,
+          recipientName: name,
+          emailType: 'welcome',
+          dedupeKey: `welcome-${email.toLowerCase()}`,
+        }),
+      }).catch(() => {});
+    }
     return { error: error ? error.message : null };
   };
 

@@ -9,8 +9,16 @@ import {
   UserPreferences,
 } from '@/lib/types/models';
 import { AutomationRule, AutomationRun, GeneratedReport } from '@/lib/types/automation';
+import type { EmailCategory, EmailDeliveryLog } from '@/lib/types/integrations';
 import { buildDefaultAutomationRules, runFinancialAutopilot } from './engine';
 import { getCurrentMonthString } from '@/lib/utils/dates';
+import { calculateDashboardSummary } from '@/lib/utils/calculations';
+import { formatINR } from '@/lib/utils/currency';
+import { sendPennyWiseEmail } from '@/lib/email/resend-service';
+import {
+  buildFinancialReportEmailTemplate,
+  buildSmartNotificationEmailTemplate,
+} from '@/lib/email/templates';
 
 export interface CloudAutopilotSummary {
   configured: boolean;
@@ -41,7 +49,7 @@ export async function runSupabaseCloudAutopilot(force = false): Promise<CloudAut
   const currentMonth = getCurrentMonthString();
   const { data: profiles, error: profError } = await supabase
     .from('profiles')
-    .select('id');
+    .select('id, email, full_name');
 
   if (profError || !profiles) {
     return {
@@ -62,8 +70,10 @@ export async function runSupabaseCloudAutopilot(force = false): Promise<CloudAut
 
   for (const prof of profiles) {
     const userId = prof.id as string;
+    const userEmail = (prof as { email?: string | null }).email || '';
+    const userFullName = (prof as { full_name?: string | null }).full_name || 'Student';
     try {
-      const [txRes, bgtRes, recRes, goalRes, ruleRes, prefRes, notifRes, repRes, runRes] =
+      const [txRes, bgtRes, recRes, goalRes, ruleRes, prefRes, notifRes, repRes, runRes, emailLogRes] =
         await Promise.all([
           supabase.from('transactions').select('*').eq('user_id', userId).order('date', { ascending: false }).limit(250),
           supabase.from('budgets').select('*').eq('user_id', userId).eq('month', currentMonth).maybeSingle(),
@@ -74,6 +84,7 @@ export async function runSupabaseCloudAutopilot(force = false): Promise<CloudAut
           supabase.from('notifications').select('*').eq('user_id', userId).order('created_at', { ascending: false }).limit(100),
           supabase.from('generated_reports').select('*').eq('user_id', userId).limit(30),
           supabase.from('automation_runs').select('*').eq('user_id', userId).order('started_at', { ascending: false }).limit(10),
+          supabase.from('email_logs').select('*').eq('user_id', userId).order('created_at', { ascending: false }).limit(50),
         ]);
 
       const budget = (bgtRes.data as Budget | null) || null;
@@ -205,6 +216,111 @@ export async function runSupabaseCloudAutopilot(force = false): Promise<CloudAut
             { onConflict: 'user_id,report_type,period_key', ignoreDuplicates: true }
           );
           reportsGenerated += generatedReports.length;
+        }
+
+        // Send deduplicated smart alert & report emails via Resend
+        if (userEmail && prefs.email_notifications) {
+          const existingEmailLogs = ((emailLogRes.data || []) as EmailDeliveryLog[]);
+          const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
+
+          for (const notif of newNotifications.slice(0, 2)) {
+            let alertType:
+              | Extract<EmailCategory, 'budget_alert' | 'budget_exceeded' | 'recurring_reminder' | 'savings_milestone'>
+              | null = null;
+            if (notif.type === 'budget_warning' || notif.type === 'anomaly') {
+              alertType =
+                notif.title.toLowerCase().includes('exceeded') || notif.message.includes('100%')
+                  ? 'budget_exceeded'
+                  : 'budget_alert';
+            } else if (notif.type === 'recurring') {
+              alertType = 'recurring_reminder';
+            } else if (notif.type === 'achievement') {
+              alertType = 'savings_milestone';
+            }
+            if (!alertType) continue;
+
+            const dKey = notif.dedupe_key ? `email-${notif.dedupe_key}` : undefined;
+            const tpl = buildSmartNotificationEmailTemplate({
+              name: userFullName,
+              alertType,
+              title: notif.title,
+              message: notif.message,
+              ctaPath: alertType === 'recurring_reminder' ? '/recurring' : '/budgets',
+              appUrl,
+            });
+            const emailRes = await sendPennyWiseEmail({
+              userId,
+              recipientEmail: userEmail,
+              emailType: alertType,
+              subject: tpl.subject,
+              html: tpl.html,
+              dedupeKey: dKey,
+              preferences: prefs,
+              existingLogs: existingEmailLogs,
+            });
+            await supabase.from('email_logs').insert({
+              user_id: userId,
+              recipient_email: emailRes.log.recipient_email,
+              email_type: emailRes.log.email_type,
+              subject: emailRes.log.subject,
+              dedupe_key: emailRes.log.dedupe_key || null,
+              resend_message_id: emailRes.log.resend_message_id || null,
+              status: emailRes.log.status,
+              error_message: emailRes.log.error_message || null,
+            });
+          }
+
+          if (generatedReports.length > 0) {
+            const rep = generatedReports[0];
+            const reportType =
+              rep.report_type === 'monthly_health'
+                ? 'monthly_report'
+                : rep.report_type === 'savings_progress'
+                ? 'savings_progress'
+                : rep.report_type === 'budget_performance'
+                ? 'budget_performance'
+                : 'weekly_report';
+            const repSummary = calculateDashboardSummary(
+              (txRes.data || []) as Transaction[],
+              updatedBudget || budget,
+              (goalRes.data || []) as SavingsGoal[],
+              updatedRecurring,
+              currentMonth
+            );
+            const tpl = buildFinancialReportEmailTemplate({
+              name: userFullName,
+              reportType,
+              periodLabel: rep.period_key,
+              totalIncomeFormatted: formatINR(rep.summary.totalIncome),
+              totalExpensesFormatted: formatINR(rep.summary.totalExpenses),
+              remainingBudgetFormatted: formatINR(repSummary.remainingBudget),
+              budgetUtilization: rep.summary.budgetUtilization,
+              savingsFormatted: formatINR(repSummary.currentSavings),
+              topCategory: rep.summary.topCategory || 'Food & Canteen',
+              highlights: rep.summary.highlights.slice(0, 3),
+              appUrl,
+            });
+            const emailRes = await sendPennyWiseEmail({
+              userId,
+              recipientEmail: userEmail,
+              emailType: reportType,
+              subject: tpl.subject,
+              html: tpl.html,
+              dedupeKey: `email-report-${rep.id}`,
+              preferences: prefs,
+              existingLogs: existingEmailLogs,
+            });
+            await supabase.from('email_logs').insert({
+              user_id: userId,
+              recipient_email: emailRes.log.recipient_email,
+              email_type: emailRes.log.email_type,
+              subject: emailRes.log.subject,
+              dedupe_key: emailRes.log.dedupe_key || null,
+              resend_message_id: emailRes.log.resend_message_id || null,
+              status: emailRes.log.status,
+              error_message: emailRes.log.error_message || null,
+            });
+          }
         }
 
         if (result.auditLogsAdded.length > 0) {

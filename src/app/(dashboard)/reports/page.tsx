@@ -12,7 +12,11 @@ import {
   PieChart, 
   TrendingUp, 
   TrendingDown,
-  Target
+  Target,
+  Mail,
+  Loader2,
+  CheckCircle2,
+  AlertCircle
 } from 'lucide-react';
 import { exportFinancialsToPDF } from '@/lib/utils/export-pdf';
 import { exportFinancialsToExcel } from '@/lib/utils/export-excel';
@@ -23,8 +27,10 @@ import { subDays, subMonths, format, parseISO, isAfter } from 'date-fns';
 type TimeFilter = 'this_month' | 'last_month' | 'last_3_months' | 'this_year' | 'all';
 
 export default function ReportsPage() {
-  const { transactions, summary, profile } = useData();
+  const { transactions, summary, profile, sendEmailNotification } = useData();
   const [filter, setFilter] = useState<TimeFilter>('this_month');
+  const [emailSending, setEmailSending] = useState(false);
+  const [emailFeedback, setEmailFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Filter transactions based on selected timeframe
   const filteredTransactions = useMemo(() => {
@@ -124,8 +130,65 @@ export default function ReportsPage() {
             <Table className="w-3.5 h-3.5 text-slate-500" />
             <span>CSV</span>
           </button>
+
+          <button
+            disabled={emailSending}
+            onClick={async () => {
+              setEmailSending(true);
+              setEmailFeedback(null);
+              const res = await sendEmailNotification({
+                emailType: filter === 'this_month' || filter === 'last_month' ? 'monthly_report' : 'weekly_report',
+                bypassPreferenceCheck: true,
+                data: {
+                  periodLabel: getPeriodLabel(),
+                  totalIncome,
+                  totalExpenses: totalExpense,
+                  remainingBudget: summary.remainingBudget,
+                  budgetUtilization: summary.budgetUtilization,
+                  currentSavings: summary.currentSavings,
+                  topCategory: categoryBreakdown[0]?.name || 'Food & Canteen',
+                  highlights: categoryBreakdown
+                    .slice(0, 3)
+                    .map((c) => `${c.name}: ${formatINR(c.amount)} (${c.percentage}%)`),
+                },
+              });
+              setEmailSending(false);
+              if (res.sent) {
+                setEmailFeedback({
+                  ok: true,
+                  text: `Financial report emailed to ${profile.email || 'your account'} via Resend.`,
+                });
+              } else {
+                setEmailFeedback({
+                  ok: false,
+                  text: res.error || 'Unable to deliver report email.',
+                });
+              }
+            }}
+            className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+          >
+            {emailSending ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Mail className="w-3.5 h-3.5" />
+            )}
+            <span>Email Report</span>
+          </button>
         </div>
       </div>
+
+      {emailFeedback && (
+        <div
+          className={`p-3 rounded-2xl border text-xs flex items-center gap-2 ${
+            emailFeedback.ok
+              ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900/50 text-emerald-700 dark:text-emerald-300'
+              : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-900/50 text-rose-700 dark:text-rose-300'
+          }`}
+        >
+          {emailFeedback.ok ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
+          <span>{emailFeedback.text}</span>
+        </div>
+      )}
 
       {/* Date Filter Tabs */}
       <div className="flex bg-white dark:bg-slate-900 p-1.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs max-w-fit overflow-x-auto">

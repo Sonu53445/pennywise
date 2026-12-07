@@ -12,6 +12,9 @@ import {
   Check,
   Sparkles,
   Info,
+  RefreshCw,
+  ShieldCheck,
+  FileText,
 } from 'lucide-react';
 import { formatINR } from '@/lib/utils/currency';
 import { PaymentMethod } from '@/lib/types/models';
@@ -22,10 +25,14 @@ interface ExtractedData {
   merchant: string;
   amount: number | null;
   date: string;
+  currency?: string;
   category: string;
   payment_method?: PaymentMethod;
-  confidence: number;
+  confidence: number | null;
   items?: string[];
+  candidateAmounts?: number[];
+  uncertainFields?: string[];
+  warnings?: string[];
   summary?: string;
 }
 
@@ -38,6 +45,7 @@ export default function ReceiptScannerPage() {
     categoryBudgets,
     recordAiUsage,
     recordAuditLog,
+    recordOcrScanLog,
     profile,
   } = useData();
 
@@ -45,6 +53,8 @@ export default function ReceiptScannerPage() {
   const [filePreview, setFilePreview] = useState<string | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [extractedData, setExtractedData] = useState<ExtractedData | null>(null);
+  const [extractionStatus, setExtractionStatus] = useState<string>('');
+  const [tempPurged, setTempPurged] = useState(false);
   const [scanNotice, setScanNotice] = useState('');
   const [scanProvider, setScanProvider] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -93,16 +103,19 @@ export default function ReceiptScannerPage() {
   const handleFileSelect = (selectedFile: File) => {
     setErrorMsg('');
     setScanNotice('');
+    setExtractionStatus('');
+    setTempPurged(false);
     setIsSuccess(false);
 
-    const valid = ['image/jpeg', 'image/png', 'image/jpg', 'application/pdf', 'image/webp'];
-    if (!valid.includes(selectedFile.type)) {
-      setErrorMsg('Invalid format. Please upload JPG, PNG, WEBP, or PDF.');
+    const ext = (selectedFile.name.split('.').pop() || '').toLowerCase();
+    const valid = ['image/jpeg', 'image/png', 'image/jpg', 'application/pdf'];
+    if (!valid.includes(selectedFile.type) && !['jpg', 'jpeg', 'png', 'pdf'].includes(ext)) {
+      setErrorMsg('Unsupported file format. Please upload JPG, JPEG, PNG, or PDF receipts only.');
       return;
     }
 
-    if (selectedFile.size > 8 * 1024 * 1024) {
-      setErrorMsg('File exceeds 8MB size limit.');
+    if (selectedFile.size > 5 * 1024 * 1024) {
+      setErrorMsg('File exceeds the 5MB upload limit.');
       return;
     }
 
@@ -120,6 +133,7 @@ export default function ReceiptScannerPage() {
     setIsScanning(true);
     setErrorMsg('');
     setScanNotice('');
+    setExtractionStatus('');
     setExtractedData(null);
 
     try {
@@ -134,17 +148,26 @@ export default function ReceiptScannerPage() {
         body: formData,
       });
 
+      const json = await res.json().catch(() => null);
+      if (json?.usage) recordAiUsage(json.usage);
+      if (json?.telemetryLog) recordOcrScanLog(json.telemetryLog);
+      if (json?.tempPurged) setTempPurged(true);
+      if (json?.extractionStatus) setExtractionStatus(json.extractionStatus);
+
+      setScanProvider(json?.provider || 'OCR.space Engine 2');
+
       if (!res.ok) {
-        throw new Error('Receipt scanner API error');
+        setErrorMsg(
+          json?.message ||
+            json?.error ||
+            'Receipt validation or quota check failed. Review below or retry.'
+        );
+        return;
       }
 
-      const json = await res.json();
-      if (json.usage) recordAiUsage(json.usage);
+      if (json?.message) setScanNotice(json.message);
 
-      setScanProvider(json.provider || '');
-      if (json.message) setScanNotice(json.message);
-
-      if (json.data) {
+      if (json?.data) {
         setExtractedData(json.data);
         setEditMerchant(json.data.merchant || '');
         setEditAmount(
@@ -159,7 +182,7 @@ export default function ReceiptScannerPage() {
         }
       }
     } catch {
-      setErrorMsg('Unable to reach receipt OCR endpoint. Enter receipt details manually below.');
+      setErrorMsg('Unable to reach receipt OCR endpoint. Retry or enter receipt details manually below.');
     } finally {
       setIsScanning(false);
     }
@@ -224,8 +247,18 @@ export default function ReceiptScannerPage() {
           <span>AI Receipt & Bill Scanner</span>
         </h2>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Upload canteen tokens, bookstore receipts, mess bills, or UPI screenshots with duplicate & budget checks
+          Powered by OCR.space Engine 2 & deterministic receipt parsing — always asks your confirmation before saving
         </p>
+      </div>
+
+      {/* External OCR Provider Privacy Disclosure */}
+      <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300 flex items-start gap-2.5">
+        <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+        <span>
+          <strong>Privacy Notice:</strong> Uploaded receipts (JPG, PNG, PDF) are transmitted securely from our server to{' '}
+          <strong>OCR.space</strong> for text extraction and immediately discarded from temporary server memory
+          {tempPurged ? ' (last upload buffer purged cleanly).' : '.'}
+        </span>
       </div>
 
       {isSuccess && (
@@ -263,7 +296,7 @@ export default function ReceiptScannerPage() {
           <input
             type="file"
             ref={fileInputRef}
-            accept="image/png,image/jpeg,image/jpg,image/webp,application/pdf"
+            accept="image/png,image/jpeg,image/jpg,application/pdf,.jpg,.jpeg,.png,.pdf"
             className="hidden"
             onChange={(e) => {
               if (e.target.files && e.target.files[0]) {
@@ -272,26 +305,46 @@ export default function ReceiptScannerPage() {
             }}
           />
 
-          {filePreview ? (
+          {file ? (
             <div className="w-full space-y-3">
-              <div className="relative max-h-72 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 flex items-center justify-center">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={filePreview}
-                  alt="Receipt preview"
-                  className="max-h-72 object-contain"
-                />
-              </div>
+              {filePreview ? (
+                <div className="relative max-h-72 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 flex items-center justify-center">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={filePreview}
+                    alt="Receipt preview"
+                    className="max-h-72 object-contain"
+                  />
+                </div>
+              ) : (
+                <div className="p-6 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 flex flex-col items-center gap-2">
+                  <FileText className="w-10 h-10 text-emerald-600" />
+                  <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                    PDF Document Ready for OCR
+                  </span>
+                </div>
+              )}
               <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                {file?.name} ({(file?.size ? file.size / 1024 : 0).toFixed(1)} KB)
+                {file.name} ({(file.size / 1024).toFixed(1)} KB)
               </p>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="text-xs text-emerald-600 hover:underline font-semibold cursor-pointer"
-              >
-                Upload different file
-              </button>
+              <div className="flex items-center justify-center gap-3 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="text-xs text-emerald-600 hover:underline font-semibold cursor-pointer"
+                >
+                  Upload different file
+                </button>
+                <button
+                  type="button"
+                  disabled={isScanning}
+                  onClick={() => file && void scanReceiptFile(file)}
+                  className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
+                  <span>Retry OCR Scan</span>
+                </button>
+              </div>
             </div>
           ) : (
             <div className="py-8 space-y-3">
@@ -300,10 +353,10 @@ export default function ReceiptScannerPage() {
               </div>
               <div>
                 <h3 className="font-bold text-sm text-slate-800 dark:text-slate-200">
-                  {file ? `Attached: ${file.name}` : 'Upload your receipt or bill'}
+                  Upload or photograph your receipt
                 </h3>
                 <p className="text-xs text-slate-400 mt-1">
-                  Supports PNG, JPG, JPEG, WEBP, and PDF (Max 8MB)
+                  Supports JPG, JPEG, PNG, and PDF (Max 5MB; 1MB recommended for free OCR tier)
                 </p>
               </div>
               <button
@@ -311,7 +364,7 @@ export default function ReceiptScannerPage() {
                 onClick={() => fileInputRef.current?.click()}
                 className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs cursor-pointer"
               >
-                {file ? 'Change File' : 'Select File'}
+                Select Receipt File
               </button>
             </div>
           )}
@@ -319,7 +372,7 @@ export default function ReceiptScannerPage() {
           {isScanning && (
             <div className="p-3 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 text-xs flex items-center gap-2">
               <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
-              <span>Running AI vision extraction & duplicate check...</span>
+              <span>Extracting text via OCR.space & checking duplicates...</span>
             </div>
           )}
         </div>
@@ -331,16 +384,86 @@ export default function ReceiptScannerPage() {
               <h3 className="font-bold text-sm text-slate-900 dark:text-white">
                 Extracted Information
               </h3>
-              {extractedData && extractedData.confidence > 0 && (
-                <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">
-                  AI Confidence: {Math.round(extractedData.confidence * 100)}% ({scanProvider})
+              {extractedData && extractedData.confidence !== null && extractedData.confidence > 0 && (
+                <p
+                  className={`text-[11px] font-semibold ${
+                    extractedData.confidence >= 0.75
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  OCR Confidence: {Math.round(extractedData.confidence * 100)}% ({scanProvider || 'OCR.space'})
                 </p>
               )}
             </div>
-            <span className="text-[10px] font-semibold text-slate-400">
-              Review & confirm before saving
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                extractedData?.uncertainFields?.length || extractionStatus === 'uncertain'
+                  ? 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              {extractedData?.uncertainFields?.length
+                ? `Review: ${extractedData.uncertainFields.join(', ')}`
+                : 'Review & confirm before saving'}
             </span>
           </div>
+
+          {extractedData?.warnings && extractedData.warnings.length > 0 && (
+            <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs space-y-1">
+              <div className="font-bold flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                <span>Verification Required Before Saving</span>
+              </div>
+              <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                {extractedData.warnings.map((w, idx) => (
+                  <li key={idx}>{w}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {extractedData?.candidateAmounts && extractedData.candidateAmounts.length > 1 && (
+            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700 space-y-1.5">
+              <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                Multiple amounts detected — tap the correct grand total:
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {extractedData.candidateAmounts.map((cand) => (
+                  <button
+                    key={cand}
+                    type="button"
+                    onClick={() => setEditAmount(String(cand))}
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border transition-colors cursor-pointer ${
+                      Number(editAmount) === cand
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-500'
+                    }`}
+                  >
+                    {formatINR(cand)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {extractedData?.items && extractedData.items.length > 0 && (
+            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 space-y-1.5">
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                Detected Line Items ({extractedData.items.length})
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {extractedData.items.slice(0, 8).map((item, idx) => (
+                  <span
+                    key={idx}
+                    className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-300"
+                  >
+                    {item}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
 
           {duplicateCheck.isDuplicate && (
             <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs flex items-start gap-2">

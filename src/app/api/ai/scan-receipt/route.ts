@@ -2,18 +2,15 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { executeWithAiFallback, getProviderCapabilities } from '@/lib/ai/service';
 import { runExpensePipeline } from '@/lib/automation/expense-pipeline';
+import { extractReceiptWithOcrSpace } from '@/lib/ocr/ocr-space';
 import { resolveAuthorizedActor } from '@/lib/supabase/auth-guard';
-import { Budget, CategoryBudget, Transaction } from '@/lib/types/models';
+import { createServerSupabaseClient } from '@/lib/supabase/server';
+import { isSupabaseConfigured } from '@/lib/supabase/client';
+import type { Budget, Category, CategoryBudget, Transaction } from '@/lib/types/models';
 
-const VisionReceiptSchema = z.object({
-  merchant: z.string().min(1),
-  amount: z.number().nonnegative(),
-  date: z.string().nullable().optional(),
+const AiCategoryRefineSchema = z.object({
   category: z.string(),
-  payment_method: z.enum(['UPI', 'Cash', 'Debit Card', 'Credit Card', 'Net Banking', 'Other']).optional(),
-  confidence: z.number().min(0).max(1),
-  items: z.array(z.string()).optional(),
-  summary: z.string().optional(),
+  merchant: z.string().optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -28,139 +25,142 @@ export async function POST(req: NextRequest) {
     const txRaw = formData.get('transactions') as string | null;
     const budgetRaw = formData.get('budget') as string | null;
     const cbRaw = formData.get('categoryBudgets') as string | null;
+    const catsRaw = formData.get('categories') as string | null;
 
     if (!file) {
       return NextResponse.json({ error: 'No receipt file uploaded' }, { status: 400 });
     }
 
-    const allowedTypes = ['image/jpeg', 'image/png', 'image/jpg', 'application/pdf', 'image/webp'];
-    if (!allowedTypes.includes(file.type)) {
-      return NextResponse.json(
-        { error: 'Unsupported file format. Please upload JPG, PNG, WEBP, or PDF.' },
-        { status: 400 }
-      );
-    }
-
-    if (file.size > 8 * 1024 * 1024) {
-      return NextResponse.json(
-        { error: 'File size exceeds 8MB limit. Please upload a smaller file.' },
-        { status: 400 }
-      );
-    }
-
     let existingTransactions: Transaction[] = [];
     let budget: Budget | null = null;
     let categoryBudgets: CategoryBudget[] = [];
+    let categories: Category[] = [];
     try {
       if (txRaw) existingTransactions = JSON.parse(txRaw);
       if (budgetRaw) budget = JSON.parse(budgetRaw);
       if (cbRaw) categoryBudgets = JSON.parse(cbRaw);
+      if (catsRaw) categories = JSON.parse(catsRaw);
     } catch {
-      // Ignore optional context parse errors safely
+      // Ignore invalid optional JSON metadata
     }
 
-    const caps = getProviderCapabilities();
-    const hasVisionProvider = caps.gemini || caps.claude || caps.openai;
-
     const arrayBuffer = await file.arrayBuffer();
-    const base64Data = Buffer.from(arrayBuffer).toString('base64');
+    let buffer: Uint8Array | null = new Uint8Array(arrayBuffer);
 
-    if (hasVisionProvider && file.type.startsWith('image/')) {
-      const res = await executeWithAiFallback({
+    const ocrResult = await extractReceiptWithOcrSpace({
+      userId: actor.userId,
+      fileName: file.name,
+      mimeType: file.type,
+      buffer,
+    });
+
+    // Clear reference immediately to ensure temporary file bytes are not retained
+    buffer = null;
+
+    // Optional Step 7: Use AI classifier ONLY on sanitized merchant + item labels if deterministic category is generic
+    let refinedCategory = ocrResult.parsed.category;
+    let refinedMerchant = ocrResult.parsed.merchant;
+    let aiUsage = null;
+    const aiCaps = getProviderCapabilities();
+
+    if (
+      ocrResult.success &&
+      ocrResult.parsed.category === 'Other Expenses' &&
+      (aiCaps.gemini || aiCaps.claude || aiCaps.openai) &&
+      (ocrResult.parsed.merchant || ocrResult.parsed.items.length > 0)
+    ) {
+      const catAi = await executeWithAiFallback({
         userId: actor.userId,
         feature: 'scan_receipt',
-        timeoutMs: 20_000,
-        image: { mimeType: file.type, base64: base64Data },
-        schema: VisionReceiptSchema,
-        prompt: `You are an honest receipt OCR extraction engine for a student expense tracker in India.
-Inspect this image carefully and return ONLY valid JSON:
-{
-  "merchant": "exact merchant or store name (or 'Unreadable Merchant')",
-  "amount": numeric total paid in INR (0 if completely unreadable, NEVER guess randomly),
-  "date": "YYYY-MM-DD" or null if unreadable,
-  "category": "Food & Canteen" | "Transport & Metro" | "Books & Stationery" | "Hostel & PG Rent" | "Mobile Recharge & WiFi" | "Shopping & Outfits" | "Entertainment & Outings" | "Healthcare & Fitness" | "Utility & Electricity" | "Subscriptions (OTT / Apps)" | "Other Expenses",
-  "payment_method": "UPI" | "Cash" | "Debit Card" | "Credit Card" | "Net Banking" | "Other",
-  "confidence": number 0..1,
-  "items": ["item 1"],
-  "summary": "Brief 1-line summary"
-}`,
+        schema: AiCategoryRefineSchema,
+        prompt: `Classify this Indian student expense into one category from: Food & Canteen, Transport & Metro, Books & Stationery, College Fees, Hostel & PG Rent, Mobile Recharge & WiFi, Shopping & Outfits, Entertainment & Outings, Healthcare & Fitness, Utility & Electricity, Subscriptions (OTT / Apps), Other Expenses.
+Merchant: "${ocrResult.parsed.merchant}"
+Items: ${JSON.stringify(ocrResult.parsed.items.slice(0, 6))}
+Return strict JSON {"category": "...", "merchant": "..."}.`,
         deterministicFallback: () => ({
-          merchant: '',
-          amount: 0,
-          date: null,
-          category: 'Other Expenses',
-          confidence: 0,
-          items: [],
-          summary: 'Vision extraction failed; manual verification required.',
+          category: ocrResult.parsed.category,
+          merchant: ocrResult.parsed.merchant,
         }),
       });
+      aiUsage = catAi.usage;
+      if (catAi.isLlmGenerated && catAi.data.category) {
+        refinedCategory = catAi.data.category;
+      }
+      if (catAi.data.merchant && !refinedMerchant) {
+        refinedMerchant = catAi.data.merchant;
+      }
+    }
 
-      if (res.isLlmGenerated && res.data.amount > 0) {
-        const pipeline = runExpensePipeline(
-          {
-            type: 'expense',
-            amount: res.data.amount,
-            date: res.data.date || undefined,
-            merchant: res.data.merchant,
-            category_name: res.data.category,
-            payment_method: res.data.payment_method,
-            description: res.data.summary,
-            confidence: res.data.confidence,
-            providerUsed: res.provider,
-          },
-          { existingTransactions, budget, categoryBudgets }
-        );
+    // Run duplicate & budget impact pipeline if amount was found
+    const pipeline =
+      ocrResult.parsed.amount && ocrResult.parsed.amount > 0
+        ? runExpensePipeline(
+            {
+              type: 'expense',
+              amount: ocrResult.parsed.amount,
+              date: ocrResult.parsed.date || undefined,
+              merchant: refinedMerchant || undefined,
+              category_name: refinedCategory,
+              payment_method: ocrResult.parsed.payment_method || undefined,
+              confidence: ocrResult.parsed.confidence ?? undefined,
+              providerUsed: 'deterministic',
+            },
+            { existingTransactions, budget, categoryBudgets, categories }
+          )
+        : null;
 
-        return NextResponse.json({
-          success: true,
-          extractionStatus: 'extracted',
-          data: {
-            merchant: pipeline.merchant || res.data.merchant,
-            amount: pipeline.amount,
-            date: pipeline.date,
-            category: pipeline.category_name,
-            payment_method: pipeline.payment_method,
-            confidence: pipeline.confidence,
-            items: res.data.items || [],
-            summary: pipeline.description,
-          },
-          pipeline,
-          file_name: file.name,
-          file_size: file.size,
-          mime_type: file.type,
-          provider: res.provider,
-          usage: res.usage,
+    // Log privacy-safe OCR telemetry metadata in Supabase if configured
+    if (isSupabaseConfigured() && actor.mode === 'supabase') {
+      const supabase = await createServerSupabaseClient();
+      if (supabase) {
+        await supabase.from('ocr_scan_logs').insert({
+          user_id: actor.userId,
+          file_name: ocrResult.telemetryLog.file_name,
+          mime_type: ocrResult.telemetryLog.mime_type,
+          file_size: ocrResult.telemetryLog.file_size,
+          provider: ocrResult.telemetryLog.provider,
+          ocr_engine: ocrResult.telemetryLog.ocr_engine,
+          status: ocrResult.telemetryLog.status,
+          confidence: ocrResult.telemetryLog.confidence,
+          error_message: ocrResult.telemetryLog.error_message || null,
+          temp_purged: true,
         });
       }
     }
 
-    // Honest non-fabricated response when no vision LLM key is set or PDF requires manual review
-    const setupMessage = !hasVisionProvider
-      ? 'Automatic AI receipt OCR is waiting for a server AI key (GEMINI_API_KEY, CLAUDE_API_KEY, or OPENAI_API_KEY). Enter the receipt amount & merchant below — PennyWise will still check duplicates and calculate budget impact.'
-      : file.type === 'application/pdf'
-      ? 'PDF receipt attached safely. Please verify or enter the total amount and merchant below before saving.'
-      : 'Could not confidently read all fields from this image. Please enter or verify details below before saving.';
+    const responseStatus =
+      ocrResult.status === 'invalid_file'
+        ? 400
+        : ocrResult.status === 'quota_exceeded'
+        ? 429
+        : 200;
 
-    return NextResponse.json({
-      success: true,
-      extractionStatus: hasVisionProvider ? 'manual_review' : 'needs_setup',
-      message: setupMessage,
-      data: {
-        merchant: '',
-        amount: null,
-        date: new Date().toISOString().slice(0, 10),
-        category: 'Other Expenses',
-        payment_method: 'UPI',
-        confidence: 0,
-        items: [],
-        summary: `Receipt attached: ${file.name}`,
+    return NextResponse.json(
+      {
+        success: ocrResult.success,
+        extractionStatus: ocrResult.status,
+        message: ocrResult.errorMessage || ocrResult.parsed.warnings[0] || undefined,
+        data: {
+          merchant: refinedMerchant,
+          amount: ocrResult.parsed.amount,
+          date: ocrResult.parsed.date,
+          currency: ocrResult.parsed.currency,
+          category: pipeline?.category_name || refinedCategory,
+          items: ocrResult.parsed.items,
+          payment_method: ocrResult.parsed.payment_method || 'UPI',
+          confidence: ocrResult.parsed.confidence,
+          candidateAmounts: ocrResult.parsed.candidateAmounts,
+          uncertainFields: ocrResult.parsed.uncertainFields,
+          warnings: ocrResult.parsed.warnings,
+        },
+        pipeline,
+        telemetryLog: ocrResult.telemetryLog,
+        tempPurged: ocrResult.tempPurged,
+        provider: 'OCR.space Engine 2',
+        usage: aiUsage,
       },
-      uncertainFields: ['merchant', 'amount', 'category'],
-      file_name: file.name,
-      file_size: file.size,
-      mime_type: file.type,
-      provider: 'manual-verification',
-    });
+      { status: responseStatus }
+    );
   } catch (error) {
     console.error('Receipt scanner error:', error);
     return NextResponse.json(
